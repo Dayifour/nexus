@@ -74,6 +74,9 @@ importers:
       lucide-react:
         specifier: 1.55.0
         version: 1.55.0(@types/react@19.3.0)(react@19.3.0)
+      material-icon-theme:
+        specifier: 5.41.0
+        version: 5.41.0
       monaco-editor:
         specifier: 0.57.0
         version: 0.57.0
@@ -162,9 +165,6 @@ importers:
       '@nexus/core':
         specifier: workspace:*
         version: link:../core
-      '@nexus/deploy-planner':
-        specifier: workspace:*
-        version: link:../deploy-planner
       '@nexus/git':
         specifier: workspace:*
         version: link:../git
@@ -183,9 +183,6 @@ importers:
       '@nexus/usage':
         specifier: workspace:*
         version: link:../usage
-      '@nexus/voice':
-        specifier: workspace:*
-        version: link:../voice
       node-pty:
         specifier: 1.1.0
         version: 1.1.0
@@ -225,23 +222,6 @@ importers:
       '@nexus/process-supervisor':
         specifier: workspace:*
         version: link:../process-supervisor
-
-  packages/deploy-planner:
-    dependencies:
-      '@nexus/contracts':
-        specifier: workspace:*
-        version: link:../contracts
-      '@nexus/diagrams':
-        specifier: workspace:*
-        version: link:../diagrams
-      '@nexus/process-supervisor':
-        specifier: workspace:*
-        version: link:../process-supervisor
-      zod:
-        specifier: 4.6.5
-        version: 4.6.5
-
-  packages/diagrams: {}
 
   packages/event-store:
     dependencies:
@@ -312,12 +292,6 @@ importers:
       '@nexus/contracts':
         specifier: workspace:*
         version: link:../contracts
-
-  packages/voice:
-    dependencies:
-      '@nexus/process-supervisor':
-        specifier: workspace:*
-        version: link:../process-supervisor
 
 packages:
 
@@ -1690,6 +1664,9 @@ packages:
     resolution: {integrity: sha512-+IxzY9BZOQd/XuYPRmrvEVjF/nqj5kgT4kEq7VofrDoM1MxoRjEWkrCC3EtLi59TVawxTAn+orJwFQcrqEN1+g==}
     engines: {node: '>=18'}
 
+  chroma-js@3.3.0:
+    resolution: {integrity: sha512-afEEP0zHO4dxwrqTllKSFWs83+u+htEsmyvSe8IPjKjrfy3qmNk+vpWAdpbA2fJa14LTgkGyemC74J6v3HSUZA==}
+
   chrome-trace-event@1.0.4:
     resolution: {integrity: sha512-rNjApaLzuwaOTjCiT8lSDdGN1APCiqkChLMJxJPWLunPAt5fy8xgU9/jNOchV84wfIxrA0lRQB7oCT8jrn/wrQ==}
     engines: {node: '>=6.0'}
@@ -2327,6 +2304,10 @@ packages:
     resolution: {integrity: sha512-uIj4+faQ+MgHgwUW1l2PsPglZLOLOT1uErt06dAPtx2kjteLAkbsd/0FiYg/MGS+i7ZKLb7w2WClxHkzOOuryQ==}
     engines: {node: '>= 18'}
     hasBin: true
+
+  material-icon-theme@5.41.0:
+    resolution: {integrity: sha512-IRjOqhhqX0ELmXCVMvNcnLmvE/ARlSTfTF7OtiFQWQSMcD9F0uZSZY/5og+CphDZaIbifITHpNIOldiev7/NYw==}
+    engines: {vscode: ^1.55.0}
 
   mimic-fn@2.1.0:
     resolution: {integrity: sha512-OqbOk5oEQeAZ8WXWydlu9HJjz9WVdEIvamMCcXmuqUYjTknH/sqsWvhQ3vgwKFRR1HpjvNBKQ37nbJgYzGqGcg==}
@@ -4295,6 +4276,8 @@ snapshots:
 
   chownr@3.0.0: {}
 
+  chroma-js@3.3.0: {}
+
   chrome-trace-event@1.0.4: {}
 
   classnames@2.5.1: {}
@@ -4894,6 +4877,10 @@ snapshots:
       '@jridgewell/sourcemap-codec': 1.6.0
 
   marked@14.0.0: {}
+
+  material-icon-theme@5.41.0:
+    dependencies:
+      chroma-js: 3.3.0
 
   mimic-fn@2.1.0: {}
 

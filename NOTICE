@@ -7,3 +7,6 @@ Il inclut des logiciels tiers distribués sous leurs propres licences ; l'invent
 
 Mention particulière : elkjs (Eclipse Public License 2.0), embarqué sans modification via Mermaid ;
 code source disponible à https://github.com/kieler/elkjs.
+
+Icônes de fichiers et de dossiers : material-icon-theme (https://github.com/material-extensions/vscode-material-icon-theme),
+licence MIT, Copyright (c) 2025 Material Extensions, embarquées sans modification.

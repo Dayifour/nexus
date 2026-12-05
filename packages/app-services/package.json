@@ -15,14 +15,12 @@
     "@nexus/connectors-api": "workspace:*",
     "@nexus/contracts": "workspace:*",
     "@nexus/core": "workspace:*",
-    "@nexus/deploy-planner": "workspace:*",
     "@nexus/git": "workspace:*",
     "@nexus/github": "workspace:*",
     "@nexus/process-supervisor": "workspace:*",
     "@nexus/sandbox": "workspace:*",
     "@nexus/secrets": "workspace:*",
     "@nexus/usage": "workspace:*",
-    "@nexus/voice": "workspace:*",
     "node-pty": "1.1.0"
   }
 }
