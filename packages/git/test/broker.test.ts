@@ -1,7 +1,7 @@
 // Git broker sur de vrais dépôts temporaires : worktrees isolés, concurrence, conflits (AC-03), merge approuvé.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { GitBroker, isGitError, type GitErrorCode } from "../src/index.ts";
 import { AUTHOR, g, GIT, head, makeRepo, write } from "./helpers.ts";
@@ -264,6 +264,36 @@ test("merge refusé si le worktree principal contient des modifications", async 
   assert.equal(readFileSync(join(fx.repo, "README.md"), "utf8"), "modification locale non commitée\n");
 });
 
+test("copie de tâche supprimée hors de Nexus : recréée depuis sa branche, travail commité retrouvé", async (t) => {
+  const fx = await makeRepo(t);
+  const wt = await fx.broker.createTaskWorktree(fx.repo, "F", "main");
+  write(wt.path, "f.txt", "f\n");
+  await fx.broker.commitAll(wt.path, "f", AUTHOR);
+  assert.equal(await fx.broker.ensureTaskWorktree(fx.repo, "F", "main"), wt.path, "copie existante réutilisée");
+  rmSync(wt.path, { recursive: true, force: true });
+  const again = await fx.broker.ensureTaskWorktree(fx.repo, "F", "main");
+  assert.equal(readFileSync(join(again, "f.txt"), "utf8"), "f\n");
+  // Tâche inconnue : copie neuve.
+  const fresh = await fx.broker.ensureTaskWorktree(fx.repo, "G", "main");
+  assert.ok(existsSync(fresh));
+});
+
+test("merge accepté malgré des fichiers non suivis (.env local), qui restent intacts", async (t) => {
+  const fx = await makeRepo(t);
+  const wt = await fx.broker.createTaskWorktree(fx.repo, "E", "main");
+  write(wt.path, "e.txt", "e\n");
+  await fx.broker.commitAll(wt.path, "e", AUTHOR);
+  write(fx.repo, ".env.local", "FIXTURE=1\n");
+  const plan = await fx.broker.planMerge(fx.repo, "nexus/task-E");
+  const r = await fx.broker.mergeTaskBranch(fx.repo, "nexus/task-E", {
+    approvalFingerprint: plan.fingerprint,
+    author: AUTHOR,
+  });
+  assert.equal(r.status, "merged");
+  assert.equal(readFileSync(join(fx.repo, "e.txt"), "utf8"), "e\n");
+  assert.equal(readFileSync(join(fx.repo, ".env.local"), "utf8"), "FIXTURE=1\n");
+});
+
 test("noms de branche/réf malveillants refusés avant toute exécution", async (t) => {
   const fx = await makeRepo(t);
   const evil = [
@@ -418,4 +448,45 @@ test("pointeur gitdir falsifié dans un worktree de tâche : refusé", async (t)
   // Pointeur restauré : le worktree est de nouveau accepté.
   writeFileSync(join(a.path, ".git"), pointerA);
   await fx.broker.commitAll(a.path, "m", AUTHOR);
+});
+
+test("remoteInfo : origin préféré, branche par défaut lue dans les références locales, sans réseau", async (t) => {
+  const fx = await makeRepo(t);
+  assert.deepEqual(await fx.broker.remoteInfo(fx.repo), {}, "aucun remote");
+  await g(fx, fx.repo, "remote", "add", "upstream", "https://example.invalid/u.git");
+  await g(fx, fx.repo, "remote", "add", "origin", "https://example.invalid/o.git");
+  assert.deepEqual(await fx.broker.remoteInfo(fx.repo), { remote: "origin" }, "pas encore de référence distante");
+  const sha = await head(fx, fx.repo);
+  await g(fx, fx.repo, "update-ref", "refs/remotes/origin/master", sha);
+  assert.deepEqual(await fx.broker.remoteInfo(fx.repo), { remote: "origin", defaultBranch: "master" });
+  await g(fx, fx.repo, "update-ref", "refs/remotes/origin/develop", sha);
+  await g(fx, fx.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/develop");
+  assert.deepEqual(await fx.broker.remoteInfo(fx.repo), { remote: "origin", defaultBranch: "develop" });
+});
+
+test("photographie : changements depuis le lancement, index et fichiers intacts, commits ultérieurs ignorés", async (t) => {
+  const fx = await makeRepo(t);
+  // Modification déjà présente avant la session : elle ne doit pas apparaître comme un changement de l'agent.
+  write(fx.repo, "README.md", "# fixture\nnote préexistante\n");
+  const before = await g(fx, fx.repo, "status", "--porcelain");
+  const start = await fx.broker.snapshot(fx.repo, "task-abc");
+  assert.equal(await fx.broker.snapshotCommit(fx.repo, "task-abc"), start);
+  assert.equal(await g(fx, fx.repo, "status", "--porcelain"), before, "index et dossier non touchés");
+
+  // Travail de l'agent : un fichier modifié, un nouveau fichier non suivi, un fichier supprimé.
+  write(fx.repo, "src/app.txt", "ligne 1\nligne 2 modifiée\nligne 3\n");
+  write(fx.repo, "src/nouveau.ts", "export const x = 1;\n");
+  // Commit fait entre-temps par l'utilisateur : ses fichiers ne doivent pas être comptés en double.
+  await g(fx, fx.repo, "add", "README.md");
+  await g(fx, fx.repo, "commit", "--quiet", "-m", "commit utilisateur");
+
+  const d = await fx.broker.diffSinceSnapshot(fx.repo, "task-abc");
+  assert.deepEqual(d.files.map((f) => [f.path, f.status]).sort(), [
+    ["src/app.txt", "modified"],
+    ["src/nouveau.ts", "added"],
+  ]);
+  assert.match(d.unified, /\+ligne 2 modifiée/);
+  assert.equal(await fx.broker.snapshotCommit(fx.repo, "absente"), null);
+  await rejectsWith(fx.broker.snapshot(fx.repo, "../evasion"), "INVALID_REF");
+  await rejectsWith(fx.broker.diffSinceSnapshot(fx.repo, "absente"), "REF_NOT_FOUND");
 });

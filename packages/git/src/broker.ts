@@ -8,6 +8,7 @@
 // - Worktree de tâche : son gitdir doit être celui enregistré par le dépôt principal (pointeur `.git` non falsifié).
 // - Aucune action distante ici (push : T-018). `planPush` (plan.ts) produit seulement le plan à approuver.
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -379,9 +380,40 @@ export class GitBroker {
 
   // ------------------------------------------------------------------ lecture
 
+  /** Empreinte du commit courant (HEAD) du dépôt à `path`. */
+  async headCommit(path: string): Promise<string> {
+    return (await this.git(real(path), ["rev-parse", "--verify", "HEAD"])).stdout.trim();
+  }
+
   async currentBranch(path: string): Promise<string | null> {
     const r = await this.git(real(path), ["symbolic-ref", "--quiet", "--short", "HEAD"], { ok: [0, 1] });
     return r.code === 0 ? r.stdout.trim() || null : null;
+  }
+
+  /**
+   * Remote à utiliser (« origin » s'il existe, sinon le premier) et branche par défaut du dépôt distant, lue dans les
+   * références locales (`refs/remotes/<remote>/HEAD`, sinon main/master existante). Aucun accès réseau.
+   */
+  async remoteInfo(path: string): Promise<{ remote?: string; defaultBranch?: string }> {
+    const top = real(path);
+    const remotes = (await this.git(top, ["remote"], { ok: [0] })).stdout
+      .split("\n")
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const remote = remotes.includes("origin") ? "origin" : remotes[0];
+    if (!remote) return {};
+    const head = await this.git(top, ["symbolic-ref", "--quiet", "--short", `refs/remotes/${remote}/HEAD`], {
+      ok: [0, 1, 128],
+    });
+    const fromHead = head.code === 0 ? head.stdout.trim().replace(new RegExp(`^${remote}/`), "") : "";
+    if (fromHead) return { remote, defaultBranch: fromHead };
+    for (const candidate of ["main", "master", "trunk", "develop"]) {
+      const r = await this.git(top, ["rev-parse", "--quiet", "--verify", `refs/remotes/${remote}/${candidate}`], {
+        ok: [0, 1, 128],
+      });
+      if (r.code === 0) return { remote, defaultBranch: candidate };
+    }
+    return { remote };
   }
 
   async status(path: string): Promise<StatusResult> {
@@ -404,8 +436,13 @@ export class GitBroker {
     return (await this.status(info.top)).entries;
   }
 
-  async assertMainWorktreeClean(repo: string): Promise<void> {
-    const changes = await this.mainWorktreeChanges(repo);
+  /**
+   * `trackedOnly` : les fichiers non suivis (`.env` local, notes…) sont tolérés ; Git refuse de lui-même un merge qui
+   * les écraserait, et le dépôt est alors restauré.
+   */
+  async assertMainWorktreeClean(repo: string, opts: { trackedOnly?: boolean } = {}): Promise<void> {
+    const all = await this.mainWorktreeChanges(repo);
+    const changes = opts.trackedOnly ? all.filter(isTracked) : all;
     if (changes.length > 0) {
       throw new GitError(
         "MAIN_WORKTREE_DIRTY",
@@ -497,7 +534,7 @@ export class GitBroker {
     if (isInside(root, info.top) || isInside(root, info.commonDir)) {
       throw new GitError("WORKTREE_ROOT_INSIDE_REPO", "le dossier des worktrees doit être hors du dépôt principal");
     }
-    const target = join(root, `${basename(info.top)}-${sha256Hex(info.top).slice(0, 8)}`, `task-${taskId}`);
+    const target = this.taskWorktreePath(root, info.top, taskId);
     if (existsSync(target)) throw new GitError("WORKTREE_EXISTS", `worktree déjà présent pour la tâche ${taskId}`);
     const exists = await this.git(info.top, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
       ok: [0, 1],
@@ -510,6 +547,35 @@ export class GitBroker {
       timeoutMs: Math.max(this.timeoutMs, 120_000),
     });
     return { path: realpathSync(target), branch, baseCommit };
+  }
+
+  private taskWorktreePath(root: string, top: string, taskId: string): string {
+    return join(root, `${basename(top)}-${sha256Hex(top).slice(0, 8)}`, `task-${taskId}`);
+  }
+
+  /**
+   * Copie de travail de la tâche : celle qui existe, sinon recréée depuis sa branche si son dossier a été supprimé hors
+   * de Nexus (le travail commité est retrouvé), sinon créée depuis `baseRef`.
+   */
+  async ensureTaskWorktree(repo: string, taskId: string, baseRef: string): Promise<string> {
+    const branch = taskBranchName(taskId);
+    const info = await this.requireMain(repo);
+    const live = (await this.listTaskWorktrees(info.top)).find((w) => w.branch === branch && existsSync(w.path));
+    if (live) return live.path;
+    // Dossier disparu : l'entrée périmée est retirée avant de rattacher la branche à un nouveau dossier.
+    await this.git(info.top, ["worktree", "prune"]);
+    const exists = await this.git(info.top, ["show-ref", "--verify", "--quiet", `refs/heads/${branch}`], {
+      ok: [0, 1],
+    });
+    if (exists.code !== 0) return (await this.createTaskWorktree(info.top, taskId, baseRef)).path;
+    mkdirSync(this.worktreesRoot, { recursive: true, mode: 0o700 });
+    const target = this.taskWorktreePath(realpathSync(this.worktreesRoot), info.top, taskId);
+    if (existsSync(target)) throw new GitError("WORKTREE_EXISTS", `worktree déjà présent pour la tâche ${taskId}`);
+    mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+    await this.git(info.top, ["worktree", "add", "--quiet", "--", target, branch], {
+      timeoutMs: Math.max(this.timeoutMs, 120_000),
+    });
+    return realpathSync(target);
   }
 
   async listTaskWorktrees(repo: string): Promise<{ path: string; branch: string | null }[]> {
@@ -546,6 +612,16 @@ export class GitBroker {
     }
   }
 
+  /** Identité Git de l'utilisateur (`user.name` / `user.email` du dépôt), pour signer une intégration à sa place. */
+  async userIdentity(repo: string): Promise<GitAuthor | undefined> {
+    const info = await this.requireMain(repo);
+    const get = async (k: string) =>
+      (await this.git(info.top, ["config", "--get", k], { ok: [0, 1] })).stdout.trim() || undefined;
+    const name = await get("user.name");
+    const email = await get("user.email");
+    return name && email ? { name, email } : undefined;
+  }
+
   async commitAll(worktree: string, message: string, author: GitAuthor): Promise<{ commit: string; branch: string }> {
     assertCommitMessage(message);
     const who = assertAuthor(author);
@@ -558,6 +634,59 @@ export class GitBroker {
       env: identityEnv(who),
     });
     return { commit: await this.resolveCommit(info.top, "HEAD"), branch: info.branch };
+  }
+
+  // ------------------------------------------------------------------ photographies (mode autonome)
+
+  /**
+   * Photographie l'état courant du dossier de travail à `path` (fichiers suivis et non suivis non ignorés) sans
+   * toucher ni à l'index ni aux fichiers : index temporaire (copie de l'index réel, pour son cache), `add --all`,
+   * `write-tree`, `commit-tree`. Le commit est rattaché à `refs/nexus/snapshots/<name>` pour survivre au
+   * ramasse-miettes. `parent` chaîne la photographie à une précédente (le diff part alors exactement de celle-ci).
+   */
+  async snapshot(path: string, name: string, parent?: string): Promise<string> {
+    if (!SNAPSHOT_NAME.test(name)) throw new GitError("INVALID_REF", "nom de photographie refusé");
+    const info = await this.repoInfo(path);
+    const dir = mkdtempSync(join(tmpdir(), "nexus-git-snap-"));
+    try {
+      const index = join(dir, "index");
+      const realIndex = join(info.gitDir, "index");
+      if (existsSync(realIndex)) copyFileSync(realIndex, index);
+      const env = { GIT_INDEX_FILE: index };
+      await this.git(info.top, ["add", "--all", "--", "."], { env, timeoutMs: Math.max(this.timeoutMs, 120_000) });
+      const tree = (await this.git(info.top, ["write-tree"], { env })).stdout.trim();
+      const head = await this.resolveCommit(info.top, "HEAD").catch(() => null);
+      const base = parent ? await this.resolveCommit(info.top, parent) : head;
+      const commit = (
+        await this.git(info.top, ["commit-tree", tree, ...(base ? ["-p", base] : [])], {
+          stdin: `Nexus : photographie ${name}`,
+          env: identityEnv(SNAPSHOT_AUTHOR),
+        })
+      ).stdout.trim();
+      if (!/^[a-f0-9]{40,64}$/.test(commit)) throw new GitError("GIT_FAILED", "photographie impossible");
+      await this.git(info.top, ["update-ref", "--no-deref", `refs/nexus/snapshots/${name}`, commit]);
+      return commit;
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  /** Commit de la photographie `name`, ou null si elle n'existe pas. */
+  async snapshotCommit(path: string, name: string): Promise<string | null> {
+    if (!SNAPSHOT_NAME.test(name)) throw new GitError("INVALID_REF", "nom de photographie refusé");
+    const info = await this.repoInfo(path);
+    return this.resolveCommit(info.top, `refs/nexus/snapshots/${name}`).catch(() => null);
+  }
+
+  /**
+   * Changements du dossier de travail depuis la photographie `name` : nouvelle photographie chaînée à celle-ci
+   * (`<name>-now`), puis diff entre les deux. Les commits faits entre-temps n'y apparaissent pas comme des ajouts.
+   */
+  async diffSinceSnapshot(path: string, name: string, opts: Omit<DiffOptions, "base" | "head"> = {}) {
+    const start = await this.snapshotCommit(path, name);
+    if (!start) throw new GitError("REF_NOT_FOUND", "photographie introuvable");
+    const now = await this.snapshot(path, `${name}-now`, start);
+    return this.diff(path, { ...opts, base: start, head: now });
   }
 
   // ------------------------------------------------------------------ merge (ADR-008)
@@ -588,7 +717,7 @@ export class GitBroker {
     if (opts.message !== undefined) assertCommitMessage(opts.message);
     const info = await this.requireMain(repo);
     if (await this.mergeInProgress(info.top)) throw new GitError("MERGE_IN_PROGRESS", "un merge est déjà en cours");
-    await this.assertMainWorktreeClean(info.top);
+    await this.assertMainWorktreeClean(info.top, { trackedOnly: true });
 
     const plan = await this.planMerge(info.top, branch);
     if (plan.fingerprint !== opts.approvalFingerprint) {
@@ -644,12 +773,13 @@ export class GitBroker {
     if (await this.mergeInProgress(top)) await this.git(top, ["merge", "--abort"], { ok: [0, 128] });
     let head = await this.resolveCommit(top, "HEAD").catch(() => "");
     let st = await this.status(top);
-    if (head === before && st.clean) return;
+    // Les fichiers non suivis de l'utilisateur, présents avant le merge, ne comptent pas.
+    if (head === before && !st.entries.some(isTracked)) return;
     // Dernier recours non destructif pour l'historique : `reset --merge` (équivalent de merge --abort sans MERGE_HEAD).
     await this.git(top, ["reset", "--quiet", "--merge", before], { ok: [0, 128] });
     head = await this.resolveCommit(top, "HEAD").catch(() => "");
     st = await this.status(top);
-    if (head !== before || !st.clean) {
+    if (head !== before || st.entries.some(isTracked)) {
       throw new GitError(
         "MAIN_WORKTREE_NOT_RESTORED",
         "le dépôt principal n'a pas pu être restauré : intervention requise",
@@ -660,6 +790,12 @@ export class GitBroker {
     }
   }
 }
+
+/** Entrée de `git status` portant sur un fichier suivi (pas un « ?? » non suivi). */
+const isTracked = (e: StatusEntry): boolean => !(e.index === "?" && e.worktree === "?");
+
+const SNAPSHOT_NAME = /^[a-z0-9][a-z0-9-]{0,99}$/;
+const SNAPSHOT_AUTHOR: GitAuthor = { name: "Nexus", email: "nexus@nexus.invalid" };
 
 function identityEnv(a: GitAuthor): Record<string, string> {
   return {
