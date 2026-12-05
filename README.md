@@ -99,13 +99,12 @@ automatically (the onboarding screen shows the install command of each one).
   can be stopped per mission, reassigns tasks of a failing agent.
 - **IDE workspace** — file explorer, Monaco editor, PTY terminals, command palette, VS Code-like shortcuts, Git
   (source control, diff), pull requests via `gh`.
-- **Deployment planner** — proposes hosting setups (Vercel, Render, Railway, Hostinger VPS, MongoDB Atlas) and runs them
-  step by step, each step confirmed.
 - **Usage view** — quotas and usage per agent, never invented (shown as unavailable when unknown).
 - Light / dark / system themes; French and English (first-run language follows the OS).
 
-What is verified only against fakes: GitHub PR creation, deployment providers. Voice dictation needs whisper.cpp or
-explicit cloud consent and has never been run for real.
+What is verified only against fakes: GitHub PR creation, API connectors (OpenAI, Anthropic, Google, OpenRouter,
+DeepSeek). Unfinished features (deployment planner, voice dictation) were removed in December 2026 rather than shipped
+half-working.
 
 ## Security in short
 

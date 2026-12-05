@@ -72,9 +72,17 @@ Le mode par défaut se règle dans **Réglages → Mode par défaut des sessions
 **Ctrl+Shift+N** : nouvelle session. Choisir l'agent, le mode, écrire la consigne.
 
 - Affichage **terminal** (la vraie interface de l'agent, saisie directe) ou **conversation**.
+- En affichage terminal, l'onglet **Conversation** de Claude Code se remplit en direct (messages, outils utilisés et
+  leur cible), relu dans le journal de session que Claude écrit lui-même. Les autres agents restent visibles dans
+  leur terminal.
 - Composer : **Entrée** envoie, **Maj+Entrée** va à la ligne ; un message écrit pendant que l'agent travaille est mis
   en file et envoyé au tour suivant.
-- **Changements** : diff de la copie ; accepter (fusion dans le projet) ou demander des corrections.
+- **Changements** : diff de la copie. **Accepter** fusionne le travail dans le projet (confirmation, puis la copie
+  isolée est supprimée ; vos fichiers non suivis comme `.env` ne gênent pas, des modifications non commitées si).
+  **Demander des changements** : vous écrivez vos remarques et l'agent reprend sa session avec elles. En mode
+  **Autonome** (l'agent écrit dans le projet), Nexus photographie le projet au lancement et l'onglet montre ce qui a
+  changé depuis, mis à jour pendant que l'agent travaille (dépôt Git requis ; votre index et vos commits ne sont pas
+  touchés).
 - **Terminal ici** ouvre un terminal dans le dossier de la session.
 - Les sessions sont conservées par projet, reprenables, supprimables. Fermer le terminal d'un agent actif demande confirmation.
 - Notifications système cliquables quand un agent attend ou a fini (si la fenêtre n'a pas le focus).
@@ -109,19 +117,12 @@ Vue **Contrôle de source** (Ctrl+Shift+G) : commit, push, puis création de PR 
 `gh auth login`). Push et PR passent par un dialogue de confirmation ; jamais de force-push. Vérifié seulement contre une
 fausse CLI `gh` à ce jour.
 
-## 9. Déploiement
-
-Vue **Déploiement** : Nexus analyse le projet, l'IA propose des architectures (Vercel, Render, Railway, VPS Hostinger,
-MongoDB Atlas), vous en choisissez une, puis chaque étape s'exécute **après votre confirmation**. Jetons des hébergeurs
-dans le trousseau du système ; empreinte SSH du VPS vérifiée. Vérifié seulement contre des API simulées.
-
-## 10. Consommation, dictée, thème, langue
+## 9. Consommation, thème, langue
 
 - **Consommation** : quotas et usage par agent ; « indisponible » quand le fournisseur ne le dit pas (jamais de chiffre inventé).
-- **Dictée** : exige whisper.cpp installé localement ou un consentement explicite au service cloud ; jamais testée en réel.
 - **Réglages** (Ctrl+,) : thème clair / sombre / système, langue français / anglais (interface, messages et journaux).
 
-## 11. Raccourcis (Ctrl = ⌘ sur macOS)
+## 10. Raccourcis (Ctrl = ⌘ sur macOS)
 
 | Action | Raccourci |
 |---|---|
@@ -146,7 +147,7 @@ dans le trousseau du système ; empreinte SSH du VPS vérifiée. Vérifié seule
 
 Fermer un onglet modifié non enregistré demande confirmation.
 
-## 12. Dépannage
+## 11. Dépannage
 
 **La sandbox est « indisponible » (Ubuntu 24.04 et plus)** — AppArmor interdit les user namespaces non privilégiés :
 

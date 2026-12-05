@@ -12,22 +12,20 @@ them, reviews and merges their results.
 
 ```text
 apps/desktop            Electron app: main process, preload, React renderer, E2E tests
-packages/contracts      Zod schemas shared by everything (IPC channels, events, orchestra, deploy plans, policy)
+packages/contracts      Zod schemas shared by everything (IPC channels, events, orchestra, policy)
 packages/app-services   Pure-Node wiring: AppServices + IPC handlers (sessions, workspace, terminals, orchestra, team bus,
-                        sandbox runs, deploy, voice, settings). Testable without Electron.
+                        sandbox runs, settings). Testable without Electron.
 packages/core           Domain model: projects, missions/tasks with DAG scheduling, runs and crash recovery, policy
                         evaluation, project archive export/import, redaction
 packages/event-store    Append-only event journal + projections (Prisma 7 + libSQL/SQLite), embedded migrations
 packages/connectors     CLI connector registry, safe CLI probes, adapters (Claude stream-json, Codex, generic CLI) → AgentEvent
-packages/connectors-api HTTPS adapters (OpenAI, Anthropic, Google AI Studio, OpenRouter), SSE → AgentEvent; chat only
+packages/connectors-api HTTPS adapters (OpenAI, Anthropic, Google AI Studio, OpenRouter, DeepSeek), SSE → AgentEvent; chat only
 packages/process-supervisor  Controlled process execution: absolute binary, shell:false, kill boundary, timeouts, redaction
 packages/sandbox        Linux isolation: bubblewrap profile, seccomp BPF, cgroups v2, allow-list egress proxy
 packages/git            Git broker: task worktrees, bounded diff, review, approved merge, secret scanner, push plan
 packages/github         Push without force, PR creation through the official `gh` CLI
-packages/deploy-planner Project analysis, hosting proposals (Vercel, Render, Railway, Hostinger VPS, MongoDB Atlas), guided runner
 packages/secrets        Secret vault backed by the OS keychain (Electron safeStorage), per-use broker, redaction
 packages/usage          Usage ledger with provenance (reported / estimated / unavailable), quotas, budgets, loop guard
-packages/voice          Consent-gated dictation session; whisper.cpp locally or cloud on opt-in
 ```
 
 Packages export TypeScript sources directly (Node type stripping; erasable syntax only, `.ts` relative imports).
@@ -56,8 +54,8 @@ Windows: `taskkill /T /F` on the tree. macOS and Windows paths are written but u
   one push-event channel (`IPC_INVOKE_CHANNEL`, `IPC_EVENT_CHANNEL`).
 - Validation happens **twice**: in preload (before sending) and in `main/ipc-dispatch.ts` (envelope, channel, request and
   response). Errors returned to the renderer carry a code and a controlled message, never a stack.
-- Handlers are in `packages/app-services/src/handlers.ts`, `workspace-handlers.ts`, `deploy-handlers.ts`.
-- Sensitive actions (merge, push, PR, deploy steps, closing an active agent terminal) are confirmed by a **native dialog
+- Handlers are in `packages/app-services/src/handlers.ts`, `workspace-handlers.ts`.
+- Sensitive actions (merge, push, PR, closing an active agent terminal) are confirmed by a **native dialog
   in main**, not by the renderer.
 - Adding a channel: schema in `contracts`, handler in `app-services`, typed client in `renderer/api.ts`, strings in both
   `i18n/fr.ts` and `i18n/en.ts`.
