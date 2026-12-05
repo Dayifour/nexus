@@ -69,11 +69,18 @@ export const PROVIDER_PROFILES: Record<
       "api.openai.com:443",
       "api.anthropic.com:443",
       "openrouter.ai:443",
+      "api.deepseek.com:443",
     ],
     credentialPaths: [".config/opencode", ".local/share/opencode"],
   },
   "qwen-cli": {
-    allow: ["chat.qwen.ai:443", "portal.qwen.ai:443", "dashscope.aliyuncs.com:443", "dashscope-intl.aliyuncs.com:443"],
+    // Connexion Qwen OAuth supprimée (04/2026) : fournisseurs par clé API (DashScope, compatibles OpenAI, DeepSeek).
+    allow: [
+      "dashscope.aliyuncs.com:443",
+      "dashscope-intl.aliyuncs.com:443",
+      "api.openai.com:443",
+      "api.deepseek.com:443",
+    ],
     credentialPaths: [".qwen"],
   },
   "hermes-cli": {
@@ -82,6 +89,7 @@ export const PROVIDER_PROFILES: Record<
       "portal.nousresearch.com:443",
       "openrouter.ai:443",
       "api.openai.com:443",
+      "api.deepseek.com:443",
       "chatgpt.com:443",
       "auth.openai.com:443",
     ],
@@ -169,11 +177,15 @@ async function prepare(file: string, cwd: string, ctx: SandboxCtx) {
   const allow = [...new Set([...profileFor.allow, ...ctx.extraAllow])];
   const useNetwork = allow.length > 0 && sandboxNetworkAvailable();
   const sockDir = mkdtempSync(join(tmpdir(), "nexus-egress-"));
+  // Proxy impossible à démarrer : le dossier temporaire est supprimé avant de propager l'erreur.
   const proxy = useNetwork
     ? await startEgressProxy({
         socketPath: join(sockDir, "egress.sock"),
         allow,
         onDecision: (d) => d.decision === "deny" && ctx.onDenied?.(d.target ?? "inconnu", d.reason ?? "refusé"),
+      }).catch((e: unknown) => {
+        rmSync(sockDir, { recursive: true, force: true });
+        throw e;
       })
     : undefined;
   // Session du CLI montée en lecture-écriture dans le HOME de la sandbox (le CLI y rafraîchit ses jetons).

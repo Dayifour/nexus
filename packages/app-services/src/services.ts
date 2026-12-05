@@ -17,6 +17,7 @@ import {
   GoogleAiStudioConnector,
   OpenAiApiConnector,
   OpenRouterApiConnector,
+  DeepSeekApiConnector,
 } from "@nexus/connectors-api";
 import { DomainError, NexusCore } from "@nexus/core";
 import { GitBroker, locateGit } from "@nexus/git";
@@ -24,7 +25,6 @@ import { GitHubBroker, locateGh } from "@nexus/github";
 import { runProcess, type RunOptions } from "@nexus/process-supervisor";
 import { probeSandbox, sandboxUsable, type SandboxCapabilities } from "@nexus/sandbox";
 import { SecretBroker, SecretVault, type Cipher } from "@nexus/secrets";
-import { VoiceController } from "./voice.ts";
 import { DEFAULT_SETTINGS, SettingsStore } from "./settings.ts";
 import { TerminalManager } from "./terminals.ts";
 import { InteractiveSessions } from "./interactive.ts";
@@ -72,9 +72,10 @@ export class AppServices {
   readonly interactive: InteractiveSessions;
   /** Chef d'orchestre autonome (équipes multi-agents). */
   readonly orchestra: Orchestra;
+  /** Tâches d'agent hors runs (ex. conseil de déploiement) : annulées par l'arrêt d'urgence et à la fermeture. */
+  readonly backgroundAborts = new Set<AbortController>();
   readonly git: GitBroker | undefined;
   readonly probeContext: ProbeContext;
-  readonly voice: VoiceController;
   readonly github: GitHubBroker | undefined;
   /** Copie de travail commune d'une mission (Orchestre), réenregistrée au démarrage depuis l'état persistant. */
   readonly #missionWorkspaces = new Map<string, string>();
@@ -133,7 +134,6 @@ export class AppServices {
     this.probeContext = parts.probeContext;
     this.secretsBackend = parts.secretsBackend;
     this.settings = new SettingsStore(opts.userDataDir);
-    this.voice = new VoiceController(opts.userDataDir, opts.pathEnv, parts.broker, this.settings.get());
     const push = opts.push ?? (() => {});
     this.terminals = new TerminalManager({
       env: opts.userEnv ?? { HOME: opts.home, PATH: opts.pathEnv },
@@ -203,27 +203,77 @@ export class AppServices {
       (["read-only", "manual", "notify", "sandbox-auto", "autonomous"] as const).includes(policyId as PermissionMode)
         ? (policyId as PermissionMode)
         : "manual";
-    // Environnement minimal des CLI : HOME (leur propre session) et PATH. Aucune autre variable de l'utilisateur.
-    const baseEnv = { HOME: opts.home, PATH: opts.pathEnv, LANG: "C.UTF-8", NO_COLOR: "1" };
+    // Environnement minimal des CLI : HOME (leur propre session), PATH, et seulement les variables de l'utilisateur
+    // nécessaires au fonctionnement réel (réseau d'entreprise, dossiers de configuration, clé du fournisseur de CE
+    // CLI-là). Sans elles, un agent connecté par clé d'API ou derrière un proxy marche en terminal mais échoue ailleurs.
+    const pick = (names: readonly string[]): Record<string, string> =>
+      Object.fromEntries(names.flatMap((n) => (opts.userEnv?.[n] ? [[n, opts.userEnv[n]]] : [])));
+    const common = pick([
+      "HTTPS_PROXY",
+      "HTTP_PROXY",
+      "NO_PROXY",
+      "https_proxy",
+      "http_proxy",
+      "no_proxy",
+      "NODE_EXTRA_CA_CERTS",
+      "SSL_CERT_FILE",
+      "XDG_CONFIG_HOME",
+      "XDG_DATA_HOME",
+      "XDG_STATE_HOME",
+      "XDG_CACHE_HOME",
+    ]);
+    const baseEnv = { HOME: opts.home, PATH: opts.pathEnv, LANG: "C.UTF-8", NO_COLOR: "1", ...common };
+    /** Variables propres à chaque CLI (connexion par clé d'API, dossier de configuration choisi). */
+    const PROVIDER_ENV: Record<string, readonly string[]> = {
+      "claude-cli": [
+        "CLAUDE_CONFIG_DIR",
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_BASE_URL",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+      ],
+      "codex-cli": ["CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL"],
+      "gemini-cli": [
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "GOOGLE_CLOUD_PROJECT",
+        "GOOGLE_GENAI_USE_VERTEXAI",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+        "GEMINI_CLI_SYSTEM_SETTINGS_PATH",
+      ],
+      "qwen-cli": [
+        "DASHSCOPE_API_KEY",
+        "OPENAI_API_KEY",
+        "OPENAI_BASE_URL",
+        "OPENAI_MODEL",
+        "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+      ],
+      "opencode-cli": [
+        "OPENCODE_CONFIG",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "GEMINI_API_KEY",
+        "OPENROUTER_API_KEY",
+      ],
+      "hermes-cli": ["HERMES_HOME", "OPENROUTER_API_KEY", "NOUS_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"],
+    };
+    const envFor = (id: string) => ({ ...baseEnv, ...pick(PROVIDER_ENV[id] ?? []) });
 
     registry.register(
       new ClaudeCliConnector({
         probeContext,
         authMode: "vendor-login",
-        baseEnv,
+        baseEnv: envFor("claude-cli"),
         resolvePermissionMode: resolveMode,
         runner,
       }),
     );
-    // Dossier de configuration choisi par l'utilisateur (CODEX_HOME, HERMES_HOME) : le CLI y retrouve sa connexion.
-    const homeVar = (name: string): Record<string, string> =>
-      opts.userEnv?.[name] ? { [name]: opts.userEnv[name] } : {};
     // Fichiers de configuration temporaires des agents (serveur MCP de l'équipe, jeton) : dossier privé de Nexus.
     const runtimeDir = join(opts.userDataDir, "agent-runtime");
     registry.register(
       new CodexCliConnector({
         probeContext,
-        baseEnv: { ...baseEnv, ...homeVar("CODEX_HOME") },
+        baseEnv: envFor("codex-cli"),
         resolvePermissionMode: resolveMode,
         runner,
       }),
@@ -235,7 +285,7 @@ export class AppServices {
           { signature, ...GENERIC_INVOCATIONS[id]! },
           {
             probeContext,
-            baseEnv: id === "hermes-cli" ? { ...baseEnv, ...homeVar("HERMES_HOME") } : baseEnv,
+            baseEnv: envFor(id),
             runner,
             runtimeDir,
           },
@@ -264,7 +314,16 @@ export class AppServices {
     return svc;
   }
 
+  /** Annule toutes les tâches d'agent hors runs ; renvoie leur nombre. */
+  abortBackground(): number {
+    const n = this.backgroundAborts.size;
+    for (const a of this.backgroundAborts) a.abort();
+    this.backgroundAborts.clear();
+    return n;
+  }
+
   async close(): Promise<void> {
+    this.abortBackground();
     await this.orchestra.closeAll();
     this.terminals.killAll();
     this.watcher.closeAll();
@@ -282,7 +341,6 @@ export class AppServices {
         this.#apiConnectorIds.push(c.manifest.id);
       }
     }
-    this.voice.configure(s);
     this.#inventory = [];
   }
 
@@ -320,12 +378,25 @@ export class AppServices {
       if (!project.isGitRepository || !this.git) {
         throw new DomainError("policy_denied", "Une tâche qui écrit exige un dépôt Git (worktree isolé, ADR-008)");
       }
-      const existing = (await this.git.listTaskWorktrees(project.rootPath)).find(
-        (w) => w.branch === `nexus/task-${taskId}`,
-      );
-      workspace = existing?.path ?? (await this.git.createTaskWorktree(project.rootPath, taskId, "HEAD")).path;
+      // Dépôt tout juste initialisé : aucune copie isolée possible sans un premier commit (message clair).
+      if (!(await this.git.headCommit(project.rootPath).catch(() => "")))
+        throw new DomainError(
+          "conflict",
+          "Le dépôt n'a encore aucun commit : faites un premier commit pour travailler sur une copie isolée",
+        );
+      workspace = await this.git.ensureTaskWorktree(project.rootPath, taskId, "HEAD");
     }
     workspace = realpathSync(workspace);
+    // Autonome : l'agent écrit dans le projet lui-même. Une photographie prise au premier lancement de la tâche permet
+    // d'afficher ensuite exactement ce qu'il a changé (onglet Changements). Échec non bloquant : la session démarre.
+    if (!shared && mode === "autonomous" && project.isGitRepository && this.git) {
+      const name = `task-${taskId}`;
+      try {
+        if (!(await this.git.snapshotCommit(workspace, name))) await this.git.snapshot(workspace, name);
+      } catch {
+        // Dépôt sans configuration sûre ou git indisponible : l'onglet Changements l'indiquera.
+      }
+    }
     const entry = { mode, protectEnvFiles: project.protectEnvFiles, connectorId: agent?.connectorId ?? "", taskId };
     this.#taskModes.set(taskId, entry);
     this.#workspaceModes.set(workspace, entry);
@@ -407,6 +478,7 @@ function apiConnectors(list: AppSettings["apiConnectors"], broker: SecretBroker)
     else if (s.provider === "anthropic") out.push(new AnthropicApiConnector(common));
     else if (s.provider === "google") out.push(new GoogleAiStudioConnector(common));
     else if (s.provider === "openrouter") out.push(new OpenRouterApiConnector(common));
+    else if (s.provider === "deepseek") out.push(new DeepSeekApiConnector(common));
   }
   return out;
 }

@@ -2,7 +2,9 @@
 // état « modifié », lecture seule pour les fichiers protégés ou tronqués, enregistrement par `files.write`.
 import { create } from "zustand";
 import { call, toNexusError, type NexusError } from "../api.ts";
+import { tNow } from "../i18n/index.ts";
 import { languageFor, monaco } from "../lib/monaco-setup.ts";
+import { confirmAction } from "../ui/dialog.tsx";
 
 export interface DocState {
   status: "loading" | "ready" | "error";
@@ -14,6 +16,8 @@ export interface DocState {
   language: string;
   /** Document sans titre (Ctrl+N), pas encore enregistré sur le disque. */
   untitled?: boolean;
+  /** Fichier réécrit sur le disque (par un agent…) pendant qu'il avait des modifications locales. */
+  diskChanged?: boolean;
 }
 
 interface EditorsState {
@@ -34,6 +38,9 @@ interface EditorsState {
 
 const models = new Map<string, monaco.editor.ITextModel>();
 const savedVersion = new Map<string, number>();
+/** Contenu du disque au dernier chargement ou enregistrement : distingue une vraie modification externe de l'écho de
+ * notre propre enregistrement. */
+const diskText = new Map<string, string>();
 const listeners = new Map<string, monaco.IDisposable>();
 
 export function modelFor(path: string): monaco.editor.ITextModel | undefined {
@@ -98,9 +105,11 @@ export const useEditorsStore = create<EditorsState>()((set, get) => {
         model.setValue(file.content);
       }
       savedVersion.set(path, model.getAlternativeVersionId());
+      diskText.set(path, file.content);
       patch(path, {
         status: "ready",
         dirty: false,
+        diskChanged: false,
         readOnly: file.truncated,
         ...(file.truncated ? { reason: "truncated" as const } : { reason: undefined }),
       });
@@ -118,6 +127,7 @@ export const useEditorsStore = create<EditorsState>()((set, get) => {
       models.clear();
       listeners.clear();
       savedVersion.clear();
+      diskText.clear();
       set({ projectId, docs: {} });
     },
     async ensure(path, isProtected) {
@@ -176,12 +186,26 @@ export const useEditorsStore = create<EditorsState>()((set, get) => {
       const doc = get().docs[path];
       const model = models.get(path);
       if (!projectId || !doc || !model || doc.readOnly || doc.untitled) return false;
+      // Le fichier a changé sur le disque pendant l'édition (un agent l'a réécrit) : jamais écrasé sans accord.
+      if (
+        doc.diskChanged &&
+        !(await confirmAction({
+          title: tNow("editor.conflictTitle", { name: path.split("/").pop() ?? path }),
+          body: tNow("editor.conflictBody"),
+          confirmLabel: tNow("editor.conflictOverwrite"),
+          cancelLabel: tNow("common.cancel"),
+          danger: true,
+        }))
+      )
+        return false;
       const version = model.getAlternativeVersionId();
+      const content = model.getValue();
       patch(path, { saving: true });
       try {
-        await call("files.write", { projectId, path, content: model.getValue() });
+        await call("files.write", { projectId, path, content });
         savedVersion.set(path, version);
-        patch(path, { saving: false, dirty: model.getAlternativeVersionId() !== version });
+        diskText.set(path, content);
+        patch(path, { saving: false, diskChanged: false, dirty: model.getAlternativeVersionId() !== version });
         return true;
       } catch (e) {
         patch(path, { saving: false });
@@ -197,6 +221,7 @@ export const useEditorsStore = create<EditorsState>()((set, get) => {
       listeners.get(path)?.dispose();
       listeners.delete(path);
       savedVersion.delete(path);
+      diskText.delete(path);
       set((s) => {
         const docs = { ...s.docs };
         delete docs[path];
@@ -205,8 +230,17 @@ export const useEditorsStore = create<EditorsState>()((set, get) => {
     },
     externalChange(path) {
       const doc = get().docs[path];
-      if (!doc || doc.dirty || doc.status !== "ready" || doc.reason === "protected") return;
-      void load(path, false, true);
+      if (!doc || doc.status !== "ready" || doc.reason === "protected" || doc.untitled) return;
+      if (!doc.dirty) return void load(path, false, true);
+      // Modifications locales en cours : on ne recharge pas, mais on signale si le disque a vraiment changé.
+      const projectId = get().projectId;
+      if (!projectId || doc.diskChanged) return;
+      void call("files.read", { projectId, path }).then(
+        (file) => {
+          if (file.content !== diskText.get(path) && get().docs[path]?.dirty) patch(path, { diskChanged: true });
+        },
+        () => undefined,
+      );
     },
   };
 });

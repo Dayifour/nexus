@@ -5,6 +5,7 @@
 // - quand le shell se termine, le volet se ferme (l'onglet aussi s'il était seul) ; un terminal d'agent reste
 //   affiché avec son code de sortie pour relire la fin de la session.
 // Les couleurs viennent des jetons CSS (--term-*), donc des thèmes clair et sombre.
+import { codeFont } from "../lib/format.ts";
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
@@ -29,7 +30,7 @@ import {
 } from "../stores/terminals.ts";
 import { Button, EmptyState, IconButton, cx } from "../ui/primitives.tsx";
 import type { PanelProps } from "../workbench/DockHost.tsx";
-import { getDock, type PanelParams } from "../workbench/dock.ts";
+import { getDock, requestClose, wasTornDown, type PanelParams } from "../workbench/dock.ts";
 
 function cssVar(name: string): string {
   return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
@@ -83,8 +84,6 @@ export async function copyText(text: string): Promise<void> {
   }
 }
 
-export const TERMINAL_FONT = "'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, monospace";
-
 interface PaneProps {
   paneKey: string;
   panelId: string;
@@ -119,7 +118,11 @@ function TerminalPane({
   const searchInput = useRef<HTMLInputElement>(null);
   const [generation, setGeneration] = useState(0);
   const restarting = useRef(false);
+  // Volet rattaché à un agent : « Redémarrer » tuerait l'agent pour le remplacer par un shell. Jamais sans passer par
+  // la session (reprise), donc sans effet ici.
+  const agentPane = attach && typeof params.attachTerminalId === "string";
   const restart = () => {
+    if (agentPane) return;
     restarting.current = true;
     setGeneration((g) => g + 1);
   };
@@ -155,7 +158,7 @@ function TerminalPane({
     let disposed = false;
     let terminalId: string | undefined;
     const term = new Terminal({
-      fontFamily: TERMINAL_FONT,
+      fontFamily: codeFont(),
       fontSize: 13,
       lineHeight: 1.2,
       cursorBlink: true,
@@ -289,6 +292,8 @@ function TerminalPane({
           (data) => term.write(data),
           (code) => {
             upsert(paneKey, { status: "exited", exitCode: code });
+            // Terminal de connexion d'un agent : nouvel inventaire pour que l'état « connecté » apparaisse aussitôt.
+            if (typeof params.loginFor === "string") void useAppStore.getState().loadDiagnostics(true);
             term.write(`\r\n\x1b[2m${tNow("term.exited", { code: code ?? "?" })}\x1b[0m\r\n`);
             // Shell quitté (exit, Ctrl+D) : le volet se ferme, comme dans VS Code. Un agent reste lisible.
             if (!attached && !restarting.current) exitRef.current();
@@ -297,6 +302,9 @@ function TerminalPane({
         lastSize = "";
         doFit();
         void call("terminal.resize", { terminalId: r.terminalId, cols: term.cols, rows: term.rows }).catch(() => {});
+        // Commande de départ (connexion d'un agent) : tapée une seule fois dans le shell, comme par l'utilisateur.
+        if (!attached && generation === 0 && typeof params.initialCommand === "string" && params.initialCommand)
+          void call("terminal.write", { terminalId: r.terminalId, data: `${params.initialCommand}\r` }).catch(() => {});
         if (panelApi.isActive && focusedRef.current) term.focus();
       },
       (e: unknown) => {
@@ -332,7 +340,8 @@ function TerminalPane({
       detach?.();
       // Un terminal rattaché (agent) n'est tué que si le panneau est réellement fermé ou relancé.
       // « Laisser tourner en arrière-plan » : l'onglet se ferme, l'agent continue (rouvrable depuis les sessions).
-      const panelClosed = !getDock()?.getPanel(panelId);
+      // Changement de projet : le plan de travail est démonté, l'agent continue (rouvrable depuis les sessions).
+      const panelClosed = !getDock()?.getPanel(panelId) && !(attached && wasTornDown(panelId));
       const keepAlive = attached && terminalId !== undefined && backgroundTerminals.delete(terminalId);
       if (terminalId && !keepAlive && (!attached || panelClosed || restarting.current)) {
         void call("terminal.kill", { terminalId }).catch(() => {});
@@ -460,7 +469,11 @@ export function TerminalPanel({ params, api, panelId }: PanelProps) {
   const focusedRef = useRef(focusedPane);
   focusedRef.current = focusedPane;
 
-  const closePanel = useCallback(() => getDock()?.getPanel(panelId)?.api.close(), [panelId]);
+  // Toujours par requestClose : un terminal d'agent demande « Arrêter l'agent / Garder en arrière-plan ».
+  const closePanel = useCallback(() => {
+    const panel = getDock()?.getPanel(panelId);
+    if (panel) void requestClose(panel);
+  }, [panelId]);
 
   const split = useCallback(() => {
     if (panesRef.current.length >= 4) return;
@@ -548,9 +561,11 @@ export function TerminalPanel({ params, api, panelId }: PanelProps) {
           >
             <Eraser size={13} />
           </IconButton>
-          <IconButton size="sm" label={t("term.restart")} onClick={() => focusedControls()?.restart()}>
-            <RotateCcw size={13} />
-          </IconButton>
+          {!(focusedPane === panelId && typeof params.attachTerminalId === "string") && (
+            <IconButton size="sm" label={t("term.restart")} onClick={() => focusedControls()?.restart()}>
+              <RotateCcw size={13} />
+            </IconButton>
+          )}
           <IconButton size="sm" label={t("cmd.splitTerminal")} shortcut="mod+shift+5" onClick={split}>
             <Columns2 size={13} />
           </IconButton>

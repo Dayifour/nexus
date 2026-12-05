@@ -1,20 +1,6 @@
 // Réglages : apparence, langue, mode par défaut des sessions, CLI détectées, connecteurs API, secrets (valeur
 // jamais réaffichée), dictée et domaines supplémentaires de la sandbox. Enregistrés par `settings.set`.
-import {
-  Bot,
-  Info,
-  KeyRound,
-  Mic,
-  Monitor,
-  Moon,
-  Palette,
-  Plug,
-  Plus,
-  RefreshCw,
-  Shield,
-  Sun,
-  Trash,
-} from "lucide-react";
+import { Cpu, Info, KeyRound, Monitor, Moon, Palette, Plug, Plus, RefreshCw, Shield, Sun, Trash } from "lucide-react";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import { useT, useTd } from "../i18n/index.ts";
@@ -32,14 +18,13 @@ import { agentName } from "../ui/AgentAvatar.tsx";
 // Tableau vide stable : un `?? []` dans un sélecteur Zustand renverrait un nouveau tableau à chaque rendu (boucle infinie).
 const NO_SECRETS: never[] = [];
 
-type Section = "general" | "agents" | "connectors" | "secrets" | "voice" | "sandbox" | "about";
+type Section = "general" | "agents" | "connectors" | "secrets" | "sandbox" | "about";
 
 const SECTIONS: Array<[Section, typeof Palette]> = [
   ["general", Palette],
-  ["agents", Bot],
+  ["agents", Cpu],
   ["connectors", Plug],
   ["secrets", KeyRound],
-  ["voice", Mic],
   ["sandbox", Shield],
   ["about", Info],
 ];
@@ -128,7 +113,7 @@ function Agents() {
   return (
     <>
       <div className="flex items-center justify-between mb-2">
-        <p className="text-[12.5px] text-fg-muted">{t("settings.inventoryHint")}</p>
+        <p className="text-[13px] text-fg-muted">{t("settings.inventoryHint")}</p>
         <Button
           size="sm"
           variant="ghost"
@@ -208,7 +193,8 @@ function Connectors({ settings, served }: { settings: AppSettings; served: boole
   };
   return (
     <>
-      <p className="text-[12.5px] text-fg-muted mb-3">{t("settings.connectorsHint")}</p>
+      <p className="text-[13px] text-fg-muted mb-1">{t("settings.connectorsHint")}</p>
+      <p className="text-[12px] text-fg-subtle mb-3">{t("settings.deepseekHint")}</p>
       {settings.apiConnectors.length > 0 && (
         <table className="data-table mb-4">
           <thead>
@@ -254,7 +240,7 @@ function Connectors({ settings, served }: { settings: AppSettings; served: boole
             value={draft.provider}
             onChange={(e) => setDraft({ ...draft, provider: e.target.value as ApiConnector["provider"] })}
           >
-            {(["anthropic", "openai", "google", "openrouter"] as const).map((p) => (
+            {(["anthropic", "openai", "google", "openrouter", "deepseek"] as const).map((p) => (
               <option key={p} value={p}>
                 {p}
               </option>
@@ -315,8 +301,12 @@ function Secrets() {
   const [purposes, setPurposes] = useState("");
   const [value, setValue] = useState("");
   const [busy, setBusy] = useState(false);
+  // Coffre indisponible (aucun trousseau système, ex. Linux sans gnome-keyring/kwallet) : dit tout de suite, formulaire
+  // désactivé, au lieu d'une erreur après saisie.
+  const vaultOff = useAppStore((s) => s.capabilities.data?.secrets.available === false);
   useEffect(() => {
     void useSecretsStore.getState().refresh();
+    void useAppStore.getState().loadDiagnostics();
   }, []);
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -346,7 +336,12 @@ function Secrets() {
   };
   return (
     <>
-      <p className="text-[12.5px] text-fg-muted mb-3">{t("secrets.hint")}</p>
+      <p className="text-[13px] text-fg-muted mb-3">{t("secrets.hint")}</p>
+      {vaultOff && (
+        <p className="notice notice-muted mb-3 text-[13px]" role="status" data-testid="vault-unavailable">
+          {t("secrets.vaultUnavailable")}
+        </p>
+      )}
       {list.loading && !list.data && <Skeleton lines={3} />}
       <ErrorNotice error={list.error} />
       {list.data && list.data.length > 0 && (
@@ -392,125 +387,61 @@ function Secrets() {
         onSubmit={(e) => void submit(e)}
         aria-label={t("secrets.add")}
       >
-        <label className="field">
-          <span>{t("secrets.ref")}</span>
-          <input
-            className="input font-mono"
-            required
-            pattern="[a-z0-9][a-z0-9:._-]{1,100}"
-            placeholder="anthropic:main"
-            value={ref}
-            onChange={(e) => setRef(e.target.value)}
-          />
-        </label>
-        <label className="field">
-          <span>{t("secrets.label")}</span>
-          <input className="input" required maxLength={200} value={label} onChange={(e) => setLabel(e.target.value)} />
-        </label>
-        <label className="field">
-          <span>{t("secrets.purposes")}</span>
-          <input
-            className="input font-mono"
-            required
-            placeholder="connector:anthropic"
-            value={purposes}
-            onChange={(e) => setPurposes(e.target.value)}
-          />
-        </label>
-        <label className="field">
-          <span>{t("secrets.value")}</span>
-          <input
-            className="input font-mono"
-            type="password"
-            required
-            autoComplete="off"
-            maxLength={16_384}
-            value={value}
-            onChange={(e) => setValue(e.target.value)}
-          />
-        </label>
-        <div className="col-span-2 flex justify-end gap-2">
-          <Button variant="ghost" icon={<RefreshCw size={13} />} onClick={() => void refresh()}>
-            {t("common.refresh")}
-          </Button>
-          <Button type="submit" variant="primary" busy={busy} icon={<Plus size={14} />}>
-            {t("common.add")}
-          </Button>
-        </div>
+        <fieldset className="contents" disabled={vaultOff}>
+          <label className="field">
+            <span>{t("secrets.ref")}</span>
+            <input
+              className="input font-mono"
+              required
+              pattern="[a-z0-9][a-z0-9:._\-]{1,100}"
+              placeholder="anthropic:main"
+              value={ref}
+              onChange={(e) => setRef(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>{t("secrets.label")}</span>
+            <input
+              className="input"
+              required
+              maxLength={200}
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>{t("secrets.purposes")}</span>
+            <input
+              className="input font-mono"
+              required
+              placeholder="connector:anthropic"
+              value={purposes}
+              onChange={(e) => setPurposes(e.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>{t("secrets.value")}</span>
+            <input
+              className="input font-mono"
+              type="password"
+              required
+              autoComplete="off"
+              maxLength={16_384}
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+            />
+          </label>
+          <div className="col-span-2 flex justify-end gap-2">
+            <Button variant="ghost" icon={<RefreshCw size={13} />} onClick={() => void refresh()}>
+              {t("common.refresh")}
+            </Button>
+            <Button type="submit" variant="primary" busy={busy} icon={<Plus size={14} />}>
+              {t("common.add")}
+            </Button>
+          </div>
+        </fieldset>
       </form>
     </>
-  );
-}
-
-function Voice({ settings, served }: { settings: AppSettings; served: boolean }) {
-  const t = useT();
-  const save = useAppStore((s) => s.saveSettings);
-  const [v, setV] = useState(settings.voice);
-  useEffect(() => setV(settings.voice), [settings.voice]);
-  return (
-    <form
-      className="flex flex-col gap-3 max-w-2xl"
-      onSubmit={(e) => {
-        e.preventDefault();
-        const clean = Object.fromEntries(
-          Object.entries(v).filter(([, val]) => val !== "" && val !== undefined),
-        ) as AppSettings["voice"];
-        void save({ voice: { ...clean, cloudOptIn: v.cloudOptIn } }).then(
-          (ok) => ok && toast.success(t("settings.saved")),
-        );
-      }}
-    >
-      <p className="text-[12.5px] text-fg-muted">{t("settings.voiceHint")}</p>
-      <label className="field">
-        <span>{t("settings.whisperPath")}</span>
-        <input
-          className="input font-mono"
-          maxLength={1000}
-          value={v.localWhisperPath ?? ""}
-          onChange={(e) => setV({ ...v, localWhisperPath: e.target.value })}
-        />
-      </label>
-      <label className="field">
-        <span>{t("settings.modelPath")}</span>
-        <input
-          className="input font-mono"
-          maxLength={1000}
-          value={v.localModelPath ?? ""}
-          onChange={(e) => setV({ ...v, localModelPath: e.target.value })}
-        />
-      </label>
-      <label className="check">
-        <input type="checkbox" checked={v.cloudOptIn} onChange={(e) => setV({ ...v, cloudOptIn: e.target.checked })} />
-        <span>{t("settings.cloudOptIn")}</span>
-      </label>
-      {v.cloudOptIn && (
-        <div className="grid grid-cols-2 gap-2">
-          <label className="field">
-            <span>{t("settings.cloudModel")}</span>
-            <input
-              className="input font-mono"
-              maxLength={120}
-              value={v.cloudModel ?? ""}
-              onChange={(e) => setV({ ...v, cloudModel: e.target.value })}
-            />
-          </label>
-          <label className="field">
-            <span>{t("settings.secretRef")}</span>
-            <input
-              className="input font-mono"
-              maxLength={101}
-              value={v.cloudSecretRef ?? ""}
-              onChange={(e) => setV({ ...v, cloudSecretRef: e.target.value })}
-            />
-          </label>
-        </div>
-      )}
-      <div>
-        <Button type="submit" variant="primary" disabled={!served}>
-          {t("common.save")}
-        </Button>
-      </div>
-    </form>
   );
 }
 
@@ -588,7 +519,7 @@ function Sandbox({ settings, served }: { settings: AppSettings; served: boolean 
           </ul>
         ) : null}
       </section>
-      <p className="text-[12.5px] text-fg-muted mb-2">{t("settings.sandboxHint")}</p>
+      <p className="text-[13px] text-fg-muted mb-2">{t("settings.sandboxHint")}</p>
       <ul className="flex flex-col gap-1 mb-3 max-w-xl">
         {settings.sandboxExtraAllow.map((h) => (
           <li key={h} className="member-row">
@@ -679,14 +610,13 @@ export function SettingsContent() {
       <div className="settings-body">
         <h2 className="settings-heading">{td("settings.section.", section)}</h2>
         {!served && !settings.loading && (
-          <p className="notice notice-muted mb-4 text-[12.5px]">{t("settings.notServed")}</p>
+          <p className="notice notice-muted mb-4 text-[13px]">{t("settings.notServed")}</p>
         )}
         <ErrorNotice error={settings.error} />
         {section === "general" && <General />}
         {section === "agents" && <Agents />}
         {section === "connectors" && data && <Connectors settings={data} served={served} />}
         {section === "secrets" && <Secrets />}
-        {section === "voice" && data && <Voice settings={data} served={served} />}
         {section === "sandbox" && data && <Sandbox settings={data} served={served} />}
         {section === "about" && <About />}
       </div>

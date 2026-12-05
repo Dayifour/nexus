@@ -3,7 +3,14 @@ import { existsSync } from "node:fs";
 import path from "node:path";
 import started from "electron-squirrel-startup";
 import { IPC_EVENT_CHANNEL, IPC_INVOKE_CHANNEL, IpcPushEvent } from "@nexus/contracts";
-import { AppServices, createAppHandlers, ExposedError } from "@nexus/app-services";
+import {
+  AppServices,
+  createAppHandlers,
+  ExposedError,
+  localizeMessage,
+  loginShellPath,
+  mergePath,
+} from "@nexus/app-services";
 import { dispatchIpc, IpcHandlerError, type IpcHandlers } from "./main/ipc-dispatch.ts";
 import { safeStorageCipher } from "./main/safe-storage-cipher.ts";
 import { hardenApp, isTrustedAppUrl } from "./main/security.ts";
@@ -20,11 +27,28 @@ const rendererDir = path.join(__dirname, `../renderer/${MAIN_WINDOW_VITE_NAME}`)
 // NEXUS_USER_DATA_DIR permet aux tests E2E d'isoler leurs données ; sinon dossier standard de l'utilisateur.
 if (process.env.NEXUS_USER_DATA_DIR) app.setPath("userData", process.env.NEXUS_USER_DATA_DIR);
 
+// Une seule instance par dossier de données : une deuxième ouvrirait la même base et marquerait les agents de la
+// première comme interrompus. Le second lancement met simplement la fenêtre existante au premier plan.
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on("second-instance", () => {
+  const w = BrowserWindow.getAllWindows()[0];
+  if (!w) return;
+  if (w.isMinimized()) w.restore();
+  w.show();
+  w.focus();
+});
+
 let handlers: IpcHandlers = {};
 let services: AppServices | undefined;
-hardenApp({ devServerUrl, rendererDir, canGrantMicrophone: () => services?.voice.mayGrantMicrophone() ?? false });
+hardenApp({ devServerUrl, rendererDir });
 const ready = (async () => {
-  await app.whenReady();
+  // PATH du shell de connexion (lancement depuis le Finder, le Dock ou un raccourci) : agents CLI détectables.
+  // NEXUS_NO_SHELL_PATH=1 : PATH imposé tel quel (tests qui simulent une machine sans agent).
+  const [shellPath] = await Promise.all([
+    process.env.NEXUS_NO_SHELL_PATH === "1" ? undefined : loginShellPath(process.env).catch(() => undefined),
+    app.whenReady(),
+  ]);
+  if (shellPath) process.env.PATH = mergePath(process.env.PATH, shellPath);
   services = await AppServices.open({
     userDataDir: app.getPath("userData"),
     cipher: safeStorageCipher(),
@@ -48,10 +72,12 @@ const ready = (async () => {
     trash: (absolutePath) => shell.trashItem(absolutePath),
     confirm: async (message, detail) => {
       const w = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+      // Messages des services rédigés en français : traduits dans la langue des réglages.
+      const lang = services?.settings.get().language ?? systemLang();
       const opts = {
         type: "warning" as const,
-        message,
-        detail,
+        message: localizeMessage(message, lang),
+        detail: detail === undefined ? undefined : localizeMessage(detail, lang),
         buttons: [mt("dialog.cancel"), mt("dialog.allow")],
         defaultId: 0,
         cancelId: 0,
@@ -148,7 +174,10 @@ ipcMain.handle(IPC_INVOKE_CHANNEL, async (event, raw) => {
     };
   }
   await ready;
-  return dispatchIpc(raw, handlers);
+  // Erreurs internes journalisées (cause réelle) : l'interface n'affiche qu'« Erreur interne ».
+  return dispatchIpc(raw, handlers, ({ channel, outcome, error }) => {
+    if (outcome === "internal_error") console.error(`[nexus] erreur interne sur ${channel ?? "?"}`, error);
+  });
 });
 
 /** Thème effectif de la fenêtre : préférence de l'utilisateur (Clair / Sombre / Système). */
@@ -181,7 +210,12 @@ function applyNativeTheme(): void {
 }
 
 const createWindow = (): BrowserWindow => {
+  // Icône de la fenêtre (Linux ; Windows et macOS prennent celle de l'exécutable).
+  const iconPath = app.isPackaged
+    ? path.join(process.resourcesPath, "icon.png")
+    : path.join(__dirname, "../../assets/icon.png");
   const mainWindow = new BrowserWindow({
+    ...(process.platform === "linux" && existsSync(iconPath) && { icon: iconPath }),
     width: 1280,
     height: 820,
     minWidth: 960,
@@ -219,6 +253,17 @@ const createWindow = (): BrowserWindow => {
 
   return mainWindow;
 };
+
+// Services impossibles à ouvrir (base verrouillée ou corrompue, migration en échec) : message clair puis sortie,
+// jamais un processus sans fenêtre.
+ready.catch((e: unknown) => {
+  console.error("[nexus] ouverture des services impossible", e);
+  dialog.showErrorBox(
+    mt("startup.failedTitle"),
+    mt("startup.failed", { detail: e instanceof Error ? e.message : String(e) }),
+  );
+  app.exit(1);
+});
 
 void ready.then(() => {
   installAppMenu({ dev: Boolean(devServerUrl) });

@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { call, isUnavailable } from "../api.ts";
 import type { FileEntry, Res } from "../types.ts";
+import { retargetMovedPath } from "../workbench/dock.ts";
 import { done, failed, pending } from "./util.ts";
 
 export type InlineEdit = { mode: "create"; dir: string; kind: "file" | "directory" } | { mode: "rename"; path: string };
@@ -15,6 +16,8 @@ interface FilesState {
   inline?: InlineEdit;
   /** `files.watch` servi : l'arbre se met à jour seul. Sinon, bouton d'actualisation. */
   watching: boolean;
+  /** Incrémenté à chaque lot de changements signalé par la surveillance (rechargements dépendants : diff…). */
+  fsVersion: number;
   reset(projectId: string | undefined): void;
   loadDir(dir: string): Promise<void>;
   toggle(dir: string, force?: boolean): void;
@@ -49,6 +52,7 @@ export const useFilesStore = create<FilesState>()((set, get) => ({
   selected: undefined,
   inline: undefined,
   watching: false,
+  fsVersion: 0,
   reset(projectId) {
     set({ projectId, children: {}, expanded: {}, selected: undefined, inline: undefined, watching: false });
   },
@@ -107,6 +111,7 @@ export const useFilesStore = create<FilesState>()((set, get) => ({
     await Promise.all(dirs.map((d) => get().loadDir(d)));
   },
   handleFsChanges(paths) {
+    set((s) => ({ fsVersion: s.fsVersion + 1 }));
     const loaded = get().children;
     const dirs = new Set<string>();
     for (const p of paths) {
@@ -145,6 +150,8 @@ export const useFilesStore = create<FilesState>()((set, get) => ({
     const projectId = get().projectId;
     if (!projectId) return;
     await call("files.rename", { projectId, from, to });
+    // Les onglets ouverts suivent le fichier (ou le contenu du dossier) à son nouvel emplacement.
+    retargetMovedPath(from, to);
     await get().loadDir(parentOf(from));
     if (parentOf(to) !== parentOf(from)) await get().loadDir(parentOf(to));
     set({ selected: to });

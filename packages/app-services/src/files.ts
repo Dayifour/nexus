@@ -2,11 +2,14 @@
 // Résolution canonique, refus des traversées et des liens sortants, fichiers d'identifiants jamais servis.
 // Les `.env*` suivent la décision D-4 : servis sauf si la protection du projet est activée.
 import {
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   renameSync,
   statSync,
@@ -94,10 +97,18 @@ export class ProjectFiles {
     const full = this.resolve(relPath);
     const st = statSync(full);
     if (!st.isFile()) throw new DomainError("invalid_request", "Pas un fichier");
-    const buf = readFileSync(full);
-    const slice = buf.subarray(0, MAX_READ);
+    // Lecture bornée : un fichier de plusieurs Go n'est jamais chargé en mémoire.
+    const fd = openSync(full, "r");
+    let slice: Buffer;
+    try {
+      const buf = Buffer.alloc(Math.min(st.size, MAX_READ));
+      const n = readSync(fd, buf, 0, buf.length, 0);
+      slice = buf.subarray(0, n);
+    } finally {
+      closeSync(fd);
+    }
     if (slice.includes(0)) throw new DomainError("invalid_request", "Fichier binaire non affichable");
-    return { content: slice.toString("utf8"), size: st.size, truncated: buf.length > MAX_READ };
+    return { content: new TextDecoder().decode(slice), size: st.size, truncated: st.size > MAX_READ };
   }
 
   write(relPath: string, content: string): void {

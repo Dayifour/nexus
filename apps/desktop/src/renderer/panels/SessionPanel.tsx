@@ -3,16 +3,16 @@
 // proposés (diff) avec Accepter / Demander des changements, et terminal ouvert dans le dossier de la session.
 import * as RTabs from "@radix-ui/react-tabs";
 import {
-  Bot,
+  ArrowDown,
   Check,
   CircleAlert,
+  CircleDashed,
   CircleStop,
+  Cpu,
   GitCompare,
+  GitPullRequest,
   MessageSquare,
   RefreshCw,
-  ArrowDown,
-  CircleDashed,
-  GitPullRequest,
   RotateCcw,
   ShieldX,
   SquareTerminal,
@@ -20,20 +20,23 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
+import { askText } from "../ui/dialog.tsx";
 import { useT, useTd } from "../i18n/index.ts";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import { call, toNexusError, type NexusError } from "../api.ts";
 import { errorText } from "../lib/actions.ts";
 import { useTaskContext } from "../lib/task-context.ts";
-import { TERMINAL_FONT, followTheme, terminalTheme } from "./TerminalPanel.tsx";
+import { followTheme, terminalTheme } from "./TerminalPanel.tsx";
+import { codeFont } from "../lib/format.ts";
 import { canResume, isInteractiveSession, openSessionTerminal, resumeSessionTerminal } from "../lib/agent-terminal.ts";
 import { allowSandboxDomain } from "../lib/sandbox-denials.ts";
-import { formatQuota, quotaTone } from "../lib/quota.ts";
+import { formatQuota, quotaStatusLabel, quotaTone } from "../lib/quota.ts";
 import { usePrDialog } from "../overlays/CreatePrDialog.tsx";
 import { useRunsStore } from "../stores/runs.ts";
 
 type RunsSnapshot = ReturnType<typeof useRunsStore.getState>;
+import { useFilesStore } from "../stores/files.ts";
 import { ACTIVE_STATUSES, shownLive, useSessionsStore } from "../stores/sessions.ts";
 import { Badge, Button, EmptyState, ErrorNotice, IconButton, Skeleton, cx } from "../ui/primitives.tsx";
 import { Elapsed } from "../ui/Elapsed.tsx";
@@ -42,10 +45,11 @@ import { useFrozenSelector, usePanelVisible } from "../workbench/usePanelVisible
 import { useStreamView } from "./session/blocks.ts";
 import { Composer } from "./session/Composer.tsx";
 import { MessageList, UserMessage } from "./session/MessageList.tsx";
+import { useAgentConversation, useConversationBlocks } from "./session/conversation.ts";
 import { UnifiedDiff } from "../ui/UnifiedDiff.tsx";
 import { openDiff, openTerminal } from "../workbench/dock.ts";
 import type { PanelProps } from "../workbench/DockHost.tsx";
-import { agentName } from "../ui/AgentAvatar.tsx";
+import { AgentAvatar, agentName, familyOf } from "../ui/AgentAvatar.tsx";
 
 const NOT_STARTED = new Set(["draft", "ready", "queued", "blocked", "pending"]);
 
@@ -70,7 +74,7 @@ function TranscriptView({ taskId }: { taskId: string }) {
           disableStdin: true,
           cursorBlink: false,
           cursorInactiveStyle: "none",
-          fontFamily: TERMINAL_FONT,
+          fontFamily: codeFont(),
           fontSize: 12.5,
           lineHeight: 1.2,
           scrollback: 50_000,
@@ -112,7 +116,7 @@ function TranscriptView({ taskId }: { taskId: string }) {
       {state.loading && <Skeleton lines={4} />}
       <ErrorNotice error={state.error} compact />
       {state.empty && <p className="text-[12px] text-fg-subtle">{t("session.transcriptEmpty")}</p>}
-      {state.truncated && <p className="text-[11.5px] text-fg-subtle mb-1">{t("session.transcriptTruncated")}</p>}
+      {state.truncated && <p className="text-[12px] text-fg-subtle mb-1">{t("session.transcriptTruncated")}</p>}
       <div ref={host} className={cx("transcript-host", (state.loading || state.empty || state.error) && "hidden")} />
     </section>
   );
@@ -157,6 +161,14 @@ export function SessionPanel({ params, api }: PanelProps) {
       (!active && stream !== undefined && !stream.loading && !stream.error && entryCount === 0)),
   );
   const prompt = localPrompt ?? session?.prompt;
+  // Session en terminal (Claude Code) : la conversation est relue dans le journal du CLI et affichée ici.
+  const conversation = useAgentConversation(
+    taskId,
+    interactive && session?.connectorId === "claude-cli" && visible,
+    Boolean(session?.terminalId),
+  );
+  const convBlocks = useConversationBlocks(conversation, prompt);
+  const hasConversation = convBlocks.length > 0;
 
   useEffect(() => {
     if (taskId) void loadRun(taskId);
@@ -166,15 +178,22 @@ export function SessionPanel({ params, api }: PanelProps) {
     if (session?.title && api.title !== session.title) api.setTitle(session.title);
   }, [session?.title, api]);
 
+  // Diff rechargé à chaque changement d'état de la session et à chaque modification de fichier du projet (une
+  // session en terminal écrit sans changer d'état) : on ne valide jamais un instantané périmé. Rechargement regroupé
+  // (l'agent écrit souvent plusieurs fichiers d'affilée) ; un échec est retenté au changement suivant.
+  const fsVersion = useFilesStore((s) => s.fsVersion);
+  const diffKey = `${session?.status ?? ""}|${session?.updatedAt ?? ""}|${fsVersion}`;
   useEffect(() => {
-    if (tab === "changes" && !diff) void loadDiff(taskId);
-  }, [tab, diff, loadDiff, taskId]);
+    if (tab !== "changes") return;
+    const timer = setTimeout(() => void loadDiff(taskId), 700);
+    return () => clearTimeout(timer);
+  }, [tab, diffKey, loadDiff, taskId]);
 
   // Défilement automatique tant que l'utilisateur est en bas du flux.
   useEffect(() => {
     const el = scroller.current;
     if (el && stick.current) el.scrollTop = el.scrollHeight;
-  }, [blocks]);
+  }, [blocks, convBlocks]);
 
   const act = async (name: string, fn: () => Promise<void>, success?: string) => {
     setBusy(name);
@@ -224,16 +243,35 @@ export function SessionPanel({ params, api }: PanelProps) {
   return (
     <div className="panel-fill session-panel" data-testid="session-panel">
       <header className="session-header">
-        <div className="session-avatar" aria-hidden>
-          <Bot size={18} />
-        </div>
+        {(session?.connectorId ?? ctx.connectorId) ? (
+          <AgentAvatar
+            label={agentName(session?.connectorId ?? ctx.connectorId ?? "")}
+            family={familyOf(session?.connectorId ?? ctx.connectorId)}
+            size={34}
+            state={
+              live === "working"
+                ? "working"
+                : live === "needs_input"
+                  ? "waiting"
+                  : live === "error"
+                    ? "error"
+                    : undefined
+            }
+          />
+        ) : (
+          <div className="session-avatar" aria-hidden>
+            <Cpu size={18} />
+          </div>
+        )}
         <div className="min-w-0 flex-1">
           <h2 className="session-title truncate">{session?.title ?? ctx.title ?? api.title}</h2>
-          <div className="flex items-center gap-2 text-[11.5px] text-fg-muted">
-            <Badge tone={tone}>
-              {active && <span className="live-dot" aria-hidden />}
-              {td("status.", status)}
-            </Badge>
+          <div className="flex items-center gap-2 text-[12px] text-fg-muted">
+            {status !== "unknown" && (
+              <Badge tone={tone}>
+                {active && <span className="live-dot" aria-hidden />}
+                {td("status.", status)}
+              </Badge>
+            )}
             {live && (
               <Badge tone={live === "needs_input" ? "warning" : live === "error" ? "danger" : "info"}>
                 {td("live.", live)}
@@ -252,7 +290,7 @@ export function SessionPanel({ params, api }: PanelProps) {
               <span
                 className={cx("quota-chip", `quota-${quotaTone(quota)}`)}
                 data-testid="session-quota"
-                title={quota.status}
+                title={quotaStatusLabel(quota.status)}
               >
                 {formatQuota(quota)}
               </span>
@@ -399,16 +437,22 @@ export function SessionPanel({ params, api }: PanelProps) {
             {prompt && <UserMessage text={prompt} />}
             {stream?.loading && entryCount === 0 && <Skeleton lines={5} />}
             <ErrorNotice error={stream?.error} />
-            {!stream?.loading && entryCount === 0 && !stream?.error && session && interactive && (
+            {!stream?.loading && entryCount === 0 && !stream?.error && session && interactive && !hasConversation && (
               // Les boutons « Ouvrir le terminal de l'agent » / « Reprendre » sont déjà dans l'en-tête : pas de doublon ici.
               <EmptyState icon={<SquareTerminal size={26} />} title={t("session.inTerminal")}>
                 {session.terminalId ? t("session.inTerminalBody") : t("session.inTerminalEnded")}
               </EmptyState>
             )}
-            {!stream?.loading && entryCount === 0 && !stream?.error && !active && !interactive && (
-              <EmptyState icon={<Bot size={26} />} title={t("session.noEvents")} />
+            {!stream?.loading &&
+              entryCount === 0 &&
+              !stream?.error &&
+              !active &&
+              !interactive &&
+              !NOT_STARTED.has(status) && <EmptyState icon={<Cpu size={26} />} title={t("session.noEvents")} />}
+            {interactive && session && !session.terminalId && !active && !hasConversation && (
+              <TranscriptView taskId={taskId} />
             )}
-            {interactive && session && !session.terminalId && !active && <TranscriptView taskId={taskId} />}
+            {hasConversation && <MessageList blocks={convBlocks} scroller={scroller} />}
             {!stream?.loading && entryCount === 0 && NOT_STARTED.has(status) && (
               <div className="activity-wait" data-testid="activity-waiting">
                 <CircleDashed size={15} aria-hidden />
@@ -447,7 +491,7 @@ export function SessionPanel({ params, api }: PanelProps) {
         </RTabs.Content>
         <RTabs.Content value="changes" asChild>
           <div className="scroll-area p-4">
-            {diff?.loading && <Skeleton lines={8} />}
+            {diff?.loading && !diff.data && <Skeleton lines={8} />}
             <ErrorNotice error={diff?.error} />
             {diff?.data && (
               <>
@@ -488,13 +532,28 @@ export function SessionPanel({ params, api }: PanelProps) {
               >
                 {t("pr.button")}
               </Button>
-              {hasChanges && (
+              {/* Même sans changement (ou diff illisible), la revue doit pouvoir être conclue : jamais de session bloquée. */}
+              {status === "waiting_review" && !diff?.loading && (
                 <>
                   <Button
                     variant="secondary"
                     busy={busy === "changes"}
                     onClick={() =>
-                      void act("changes", () => review(taskId, "request_changes"), t("session.changesRequested"))
+                      void askText({
+                        title: t("session.requestChangesTitle"),
+                        label: t("session.requestChangesLabel"),
+                        placeholder: t("session.requestChangesPlaceholder"),
+                        confirmLabel: t("session.requestChangesSend"),
+                        cancelLabel: t("common.cancel"),
+                      }).then((feedback) =>
+                        feedback
+                          ? act(
+                              "changes",
+                              () => review(taskId, "request_changes", feedback),
+                              t("session.changesRequested"),
+                            )
+                          : undefined,
+                      )
                     }
                   >
                     {t("session.requestChanges")}

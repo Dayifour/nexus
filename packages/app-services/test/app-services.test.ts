@@ -2,7 +2,7 @@
 // fausse CLI agent qui écrit dans son dossier de travail. Chaque réponse est validée par le contrat IPC.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, randomBytes, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,7 +43,10 @@ const NO_SANDBOX: SandboxCapabilities = {
   reasons: ["test"],
 };
 
-async function setup(t: TestContext, dialogs: { save?: string; open?: string } = {}) {
+async function setup(
+  t: TestContext,
+  dialogs: { save?: string; open?: string; confirm?: (message: string, detail?: string) => Promise<boolean> } = {},
+) {
   const root = mkdtempSync(join(tmpdir(), "nexus-app-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const repo = join(root, "repo");
@@ -89,6 +92,29 @@ async function setup(t: TestContext, dialogs: { save?: string; open?: string } =
     { probeContext: { pathEnv: `${bin}:${NODE_DIR}:/usr/bin:/bin` }, baseEnv: { PATH: `${NODE_DIR}:/usr/bin:/bin` } },
   );
   await fake.probe();
+  // Agent lent : sert à annuler une exécution en cours.
+  writeFileSync(
+    join(bin, "slowagent"),
+    `#!/bin/sh\n[ "$1" = --version ] && { echo slowagent 1.0.0; exit 0; }\nexec sleep 60\n`,
+  );
+  chmodSync(join(bin, "slowagent"), 0o755);
+  const slow = new GenericCliConnector(
+    {
+      signature: {
+        connectorId: "slow-agent",
+        displayName: "Slow",
+        binaryNames: ["slowagent"],
+        versionArgs: ["--version"],
+        versionPattern: /(\d+\.\d+\.\d+)/,
+        probeTimeoutMs: 3000,
+        agent: true,
+      },
+      args: [],
+      promptVia: "stdin",
+    },
+    { probeContext: { pathEnv: `${bin}:${NODE_DIR}:/usr/bin:/bin` }, baseEnv: { PATH: `${NODE_DIR}:/usr/bin:/bin` } },
+  );
+  await slow.probe();
 
   const events: string[] = [];
   const svc = await AppServices.open({
@@ -97,10 +123,11 @@ async function setup(t: TestContext, dialogs: { save?: string; open?: string } =
     pathEnv: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`,
     home,
     sandboxCapabilities: NO_SANDBOX,
-    extraConnectors: [fake],
+    extraConnectors: [fake, slow],
     push: (e) => events.push(e.type === "run" ? `run:${e.event.kind}` : e.type === "domain" ? e.eventType : e.type),
     pickSavePath: async () => dialogs.save ?? null,
     pickOpenPath: async () => dialogs.open ?? null,
+    ...(dialogs.confirm && { confirm: dialogs.confirm }),
   });
   t.after(() => svc.close());
   const handlers = createAppHandlers(svc, {
@@ -177,6 +204,10 @@ test("parcours UC-02 complet : projet, session avec validation dans un worktree 
 
   const reviewed = await call("tasks.review", { taskId: task.taskId, decision: "approve" });
   assert.equal(reviewed.status, "completed");
+  // Accepter intègre le travail dans le projet (merge --no-ff confirmé), puis supprime la copie isolée.
+  assert.equal(existsSync(join(repo, "backend", "api.js")), true, "travail accepté intégré au projet");
+  assert.equal((await call("sessions.list", { projectId: project.projectId }))[0]?.workspacePath, repo);
+  await assert.rejects(call("tasks.review", { taskId: task.taskId, decision: "approve" }), /attend pas de revue/);
   const usage = await call("usage.summary", { projectId: project.projectId });
   assert.equal(usage.source, "unavailable", "CLI générique sans compteur : indisponible, jamais 0 inventé (AC-10)");
 });
@@ -239,36 +270,6 @@ test("secrets : valeur jamais renvoyée ; statut Git servi", async (t) => {
   assert.equal(status.branch, "main");
 });
 
-test("voix AC-11 via IPC : moteurs non configurés indisponibles, micro accordé seulement après armement, envoi sans relecture refusé", async (t) => {
-  const { svc, call } = await setup(t);
-  const status = await call("voice.status", {});
-  assert.equal(status.state, "idle");
-  assert.ok(
-    status.engines.every((e) => !e.available),
-    "aucun moteur configuré : rien n'est promis",
-  );
-  assert.ok(status.engines.find((e) => e.kind === "cloud")?.reason?.includes("consentement"));
-  assert.equal(svc.voice.mayGrantMicrophone(), false, "micro refusé par défaut");
-  const armed = await call("voice.arm", { consent: true });
-  assert.equal(armed.windowMs, 10_000);
-  assert.equal(svc.voice.mayGrantMicrophone(), true);
-  await assert.rejects(
-    call("voice.transcribe", {
-      engineId: "local-whisper-cpp",
-      language: "fr",
-      mimeType: "audio/webm",
-      audioBase64: "AAAA",
-    }),
-    (e: unknown) => e instanceof ExposedError && e.code === "unavailable",
-  );
-  await assert.rejects(
-    call("voice.commit", { editedText: "texte" }),
-    (e: unknown) => e instanceof ExposedError && e.code === "conflict",
-  );
-  await call("voice.discard", {});
-  assert.equal(svc.voice.mayGrantMicrophone(), false);
-});
-
 test("FR-025 via IPC : export vers le chemin choisi (0600), annulation sans écriture, import refusé en double", async (t) => {
   const out = join(mkdtempSync(join(tmpdir(), "nexus-export-")), "projet.nexus.json");
   t.after(() => rmSync(dirname(out), { recursive: true, force: true }));
@@ -286,4 +287,109 @@ test("FR-025 via IPC : export vers le chemin choisi (0600), annulation sans écr
   const cancelled = await setup(t);
   const p2 = await cancelled.call("projects.create", { name: "Autre", rootPath: cancelled.repo });
   assert.deepEqual(await cancelled.call("projects.export", { projectId: p2.projectId }), { path: null, events: 1 });
+});
+
+test("projects.get : projet servi par identifiant, inconnu refusé", async (t) => {
+  const { repo, call } = await setup(t);
+  const p = await call("projects.create", { name: "Stock", rootPath: repo });
+  const got = await call("projects.get", { projectId: p.projectId });
+  assert.equal(got.name, "Stock");
+  await assert.rejects(call("projects.get", { projectId: randomUUID() }));
+});
+
+test("secrets.delete : le secret disparaît du coffre, sa valeur n'est jamais renvoyée", async (t) => {
+  const { call } = await setup(t);
+  await call("secrets.set", {
+    ref: "openai:main",
+    label: "OpenAI",
+    purposes: ["connector:openai-api"],
+    value: "fixture-value-not-real-123456",
+  });
+  assert.ok((await call("secrets.list", {})).some((x) => x.ref === "openai:main"));
+  await call("secrets.delete", { ref: "openai:main" });
+  assert.ok(!(await call("secrets.list", {})).some((x) => x.ref === "openai:main"));
+});
+
+test("tasks.cancel : exécution en cours annulée ; sans exécution active, refus explicite", async (t) => {
+  const { repo, call } = await setup(t);
+  const project = await call("projects.create", { name: "Stock", rootPath: repo });
+  const task = await call("sessions.start", {
+    projectId: project.projectId,
+    connectorId: "slow-agent",
+    prompt: "Travail long",
+    mode: "supervised",
+  });
+  const status = async () =>
+    (await call("sessions.list", { projectId: project.projectId })).find((s) => s.taskId === task.taskId)?.status;
+  await until(async () => (await status()) === "running");
+  await call("tasks.cancel", { taskId: task.taskId });
+  await until(async () => (await status()) === "cancelled");
+  await assert.rejects(call("tasks.cancel", { taskId: task.taskId }), /Aucune exécution active/);
+});
+
+test("git.pushNow : confirmation native du processus principal ; refusée = rien n'est envoyé", async (t) => {
+  const asked: Array<[string, string | undefined]> = [];
+  const { repo, call } = await setup(t, {
+    confirm: async (message, detail) => {
+      asked.push([message, detail]);
+      return false;
+    },
+  });
+  // Remote https jamais contacté : le refus intervient avant tout accès réseau.
+  execFileSync("git", ["remote", "add", "origin", "https://example.invalid/stock.git"], { cwd: repo });
+  const project = await call("projects.create", { name: "Stock", rootPath: repo });
+  const refused = await call("git.pushNow", { projectId: project.projectId, branch: "main", remote: "origin" });
+  assert.deepEqual(refused, { ok: false, blockedReasons: [], cancelled: true });
+  assert.equal(asked.length, 1, "une seule confirmation, demandée par le processus principal");
+  assert.match(asked[0]![1] ?? "", /main/, "le détail présente le plan exact (branche)");
+});
+
+test("mode autonome : l'onglet Changements montre ce que l'agent a écrit dans le projet depuis le lancement", async (t) => {
+  const { repo, call } = await setup(t);
+  // Modification de l'utilisateur antérieure à la session : jamais attribuée à l'agent.
+  writeFileSync(join(repo, "README.md"), "# Stock\nnote locale\n");
+  const project = await call("projects.create", { name: "Stock", rootPath: repo });
+  const task = await call("sessions.start", {
+    projectId: project.projectId,
+    connectorId: "fake-agent",
+    prompt: "API produits",
+    mode: "autonomous",
+  });
+  const status = async () =>
+    (await call("sessions.list", { projectId: project.projectId })).find((s) => s.taskId === task.taskId)?.status;
+  await until(async () => (await status()) === "completed");
+  assert.equal(existsSync(join(repo, "backend", "api.js")), true, "autonome : écrit dans le projet lui-même");
+  const diff = await call("tasks.diff", { taskId: task.taskId });
+  assert.deepEqual(
+    diff.files.map((f) => [f.path, f.status]),
+    [["backend/api.js", "added"]],
+  );
+  assert.match(diff.unified, /API produits/);
+  const gitStatus = execFileSync("git", ["status", "--porcelain"], { cwd: repo, encoding: "utf8" });
+  assert.match(gitStatus, /^ M README.md$/m, "l'index de l'utilisateur n'est pas touché");
+  assert.doesNotMatch(gitStatus, /^A/m);
+
+  // Agent sans journal lisible par Nexus : conversation non prise en charge (le terminal reste la vue).
+  assert.deepEqual(await call("tasks.conversation", { taskId: task.taskId }), {
+    supported: false,
+    items: [],
+    truncated: false,
+  });
+});
+
+test("Changements d'une session sans suivi (projet non Git) : message explicite", async (t) => {
+  const { root, call } = await setup(t);
+  const plain = join(root, "plain2");
+  mkdirSync(plain);
+  const project = await call("projects.create", { name: "Plain", rootPath: plain });
+  const task = await call("sessions.start", {
+    projectId: project.projectId,
+    connectorId: "fake-agent",
+    prompt: "x",
+    mode: "autonomous",
+  });
+  const status = async () =>
+    (await call("sessions.list", { projectId: project.projectId })).find((s) => s.taskId === task.taskId)?.status;
+  await until(async () => (await status()) === "completed");
+  await assert.rejects(call("tasks.diff", { taskId: task.taskId }), /dépôt Git/);
 });

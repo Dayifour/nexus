@@ -136,7 +136,7 @@ before(async () => {
     env: {
       ...process.env,
       NEXUS_USER_DATA_DIR: join(dataDir, "userdata"),
-      ...(process.env.NEXUS_E2E_PATH && { PATH: process.env.NEXUS_E2E_PATH }),
+      ...(process.env.NEXUS_E2E_PATH && { PATH: process.env.NEXUS_E2E_PATH, NEXUS_NO_SHELL_PATH: "1" }),
     },
   });
   page = await app.firstWindow();
@@ -156,9 +156,9 @@ after(async () => {
 });
 
 test("accueil : zone de dépôt, ouverture de dossier, récents", async () => {
-  await page
-    .getByRole("heading", { level: 1, name: "Décrivez un objectif. Une équipe d'agents IA s'en charge." })
-    .waitFor();
+  await page.getByRole("heading", { level: 1, name: "Nexus AI" }).waitFor();
+  // État réel des agents détectés, affiché dès l'accueil.
+  await page.getByTestId("welcome-agents").getByRole("heading", { name: "Agents détectés" }).waitFor();
   await page.getByTestId("orchestra-hero").getByRole("button", { name: "Lancer un orchestre" }).waitFor();
   const dropzone = page.getByTestId("dropzone");
   await dropzone.getByText("Glissez un dossier ici").waitFor();
@@ -209,7 +209,7 @@ test("ouverture d'un projet par son chemin : le plan de travail s'affiche", asyn
   await page.getByTestId("workbench").waitFor();
   await page.getByRole("button", { name: "Menu du projet" }).getByText("stock-app").waitFor();
   await page.getByRole("navigation", { name: "Barre d'activité" }).waitFor();
-  assert.equal(await page.getByRole("navigation", { name: "Barre d'activité" }).getByRole("button").count(), 8);
+  assert.equal(await page.getByRole("navigation", { name: "Barre d'activité" }).getByRole("button").count(), 7);
   await page.getByRole("contentinfo", { name: "Barre d'état" }).waitFor();
 });
 
@@ -261,6 +261,9 @@ test("explorateur : création dans le dossier sélectionné (saisie en ligne), g
   const moved = join(projectDir, "src", "utils", "created.ts");
   for (let i = 0; i < 40 && !existsSync(moved); i++) await page.waitForTimeout(100);
   assert.ok(existsSync(moved), "fichier déplacé par glisser-déposer");
+  // L'onglet ouvert suit le fichier à son nouvel emplacement (plus d'onglet orphelin « Élément introuvable »).
+  await page.locator('[data-testid=editor-panel][data-path="src/utils/created.ts"]').waitFor();
+  assert.equal(await page.locator('[data-testid=editor-panel][data-path="src/created.ts"]').count(), 0);
   rmSync(moved, { force: true });
 
   // Tout replier : les dossiers dépliés se referment.
@@ -617,8 +620,14 @@ test("orchestre : vue alimentée par des événements injectés (fil, messages e
   await feed.getByTestId("orch-handoff").waitFor();
   await feed.getByTestId("orch-summary").getByText("Authentification livrée avec tests.").waitFor();
   await panel.getByTestId("orch-phase").getByText("Terminé").waitFor();
-  await panel.getByLabel("Message au chef d'orchestre").waitFor();
+  // Orchestre terminé : plus de message au chef (il ne serait lu par personne).
+  assert.equal(await panel.getByLabel("Message au chef d'orchestre").count(), 0);
   await shot("19-orchestre");
+  // Onglet « Changements » : panneau relié à son onglet, affichage sans plantage, retour à la vue d'ensemble.
+  await panel.getByRole("tab", { name: "Changements" }).click();
+  await panel.getByRole("tabpanel", { name: "Changements" }).waitFor();
+  await panel.getByRole("tab", { name: "Vue d'ensemble" }).click();
+  await panel.getByRole("tabpanel", { name: "Vue d'ensemble" }).waitFor();
 });
 
 test("orchestre en échec : bandeau des erreurs, réattribution mise en forme", async () => {
@@ -753,15 +762,99 @@ test("réglages : thème clair puis sombre, langue EN puis FR", async () => {
   await page.getByRole("navigation", { name: "Barre d'activité" }).waitFor();
 });
 
-test("consommation et déploiement : accessibles depuis la barre d'activité, plus d'anciennes vues", async () => {
+test("réglages : chaque section fonctionne (agents, secrets, connecteurs API, sandbox, à propos)", async () => {
+  await page.keyboard.press(`${mod}+Comma`);
+  const nav = page.getByRole("navigation", { name: "Réglages" });
+  await nav.waitFor();
+  const body = page.locator(".settings-body");
+  const open = async (name: string) => {
+    await nav.getByRole("button", { name, exact: true }).click();
+    await body.getByRole("heading", { level: 2, name, exact: true }).waitFor();
+  };
+
+  // Agents et CLI : inventaire affiché (ou état vide explicite), jamais de plantage.
+  await open("Agents et CLI");
+  await body.getByRole("table").or(body.locator(".agent-setup")).first().waitFor();
+
+  // Secrets : avec un trousseau système, ajout puis suppression confirmée (valeur jamais réaffichée) ; sans trousseau
+  // (CI sous xvfb), l'indisponibilité est annoncée et le formulaire verrouillé, au lieu d'une erreur après saisie.
+  await open("Secrets");
+  const secretForm = body.getByRole("form", { name: "Ajouter un secret" });
+  await secretForm.waitFor();
+  // État du coffre tel que l'interface l'annonce (capacités chargées à l'ouverture de la section).
+  const vault = await body
+    .getByTestId("vault-unavailable")
+    .waitFor({ timeout: 4000 })
+    .then(
+      () => false,
+      () => true,
+    );
+  const secretRow = body.getByRole("row", { name: /e2e:fixture/ });
+  if (vault) {
+    await secretForm.getByLabel("Référence").fill("e2e:fixture");
+    await secretForm.getByLabel("Libellé").fill("Fixture E2E");
+    await secretForm.getByLabel("Usages (séparés par des virgules)").fill("connector:deepseek-api");
+    await secretForm.getByLabel("Valeur").fill("fixture-not-a-real-key-0000");
+    await secretForm.getByRole("button", { name: "Ajouter" }).click();
+    await secretRow.waitFor();
+    assert.equal(await page.getByText("fixture-not-a-real-key-0000").count(), 0, "valeur jamais réaffichée");
+  } else {
+    await body.getByTestId("vault-unavailable").waitFor();
+    assert.equal(await secretForm.getByLabel("Valeur").isDisabled(), true, "formulaire verrouillé sans coffre");
+  }
+
+  // Connecteurs API : DeepSeek ajouté puis retiré.
+  await open("Connecteurs API");
+  const connForm = body.getByRole("form", { name: "Ajouter un connecteur" });
+  await connForm.getByLabel("Fournisseur").selectOption("deepseek");
+  await connForm.getByLabel("Modèle").fill("fixture-model");
+  await connForm.getByLabel("Référence du secret").fill("e2e:fixture");
+  await connForm.getByRole("button", { name: "Ajouter" }).click();
+  const connRow = body.getByRole("row", { name: /deepseek/ });
+  await connRow.waitFor();
+  await connRow.getByRole("button", { name: "Supprimer" }).click();
+  await connRow.waitFor({ state: "detached" });
+
+  // Retour aux secrets : suppression avec confirmation.
+  if (vault) {
+    await open("Secrets");
+    await secretRow.getByRole("button", { name: "Supprimer" }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Supprimer" }).click();
+    await secretRow.waitFor({ state: "detached" });
+  }
+
+  // Sandbox : domaine ajouté puis retiré.
+  await open("Sandbox");
+  await body.getByLabel("Domaine à autoriser (hôte:port)").fill("example.com:443");
+  await body.getByRole("button", { name: "Ajouter" }).click();
+  const domain = body.locator(".member-row", { hasText: "example.com:443" });
+  await domain.waitFor();
+  await domain.getByRole("button", { name: "Supprimer" }).click();
+  await domain.waitFor({ state: "detached" });
+
+  // À propos : version réelle de l'application.
+  await open("À propos");
+  assert.match(await body.locator(".kv").innerText(), /\d+\.\d+\.\d+/);
+});
+
+test("recherche de fichiers par nom : résultat, ouverture dans l'éditeur", async () => {
+  await page.getByRole("navigation", { name: "Barre d'activité" }).getByRole("button", { name: "Recherche" }).click();
+  const input = page.getByRole("textbox", { name: "Rechercher des fichiers par nom" });
+  await input.fill("math");
+  const hit = page.getByRole("option", { name: /math\.ts/ }).first();
+  await hit.waitFor();
+  await hit.click();
+  await page.locator(".tab-inner", { hasText: "math.ts" }).first().waitFor();
+});
+
+test("consommation accessible depuis la barre d'activité ; vues retirées absentes (déploiement compris)", async () => {
   const bar = page.getByRole("navigation", { name: "Barre d'activité" });
   assert.equal(await bar.getByRole("button", { name: "Missions avancées" }).count(), 0);
+  assert.equal(await bar.getByRole("button", { name: "Déploiement" }).count(), 0, "déploiement retiré");
   await bar.getByRole("button", { name: "Consommation", exact: true }).click();
   await page.getByRole("heading", { level: 2, name: "Consommation", exact: true }).waitFor({ timeout: 15_000 });
-  await bar.getByRole("button", { name: "Déploiement", exact: true }).click();
-  await page.locator(".tab-inner", { hasText: "Déploiement" }).first().waitFor({ timeout: 15_000 });
-  // Anciennes vues retirées (missions, équipes, approbations, publication Vercel) et plus de panneau Architecture.
-  for (const legacy of ["Missions", "Équipes", "Approbations", "Publier", "Architecture"]) {
+  // Anciennes vues retirées (missions, équipes, approbations, publication, architecture, déploiement, dictée).
+  for (const legacy of ["Missions", "Équipes", "Approbations", "Publier", "Architecture", "Déploy", "Dictée"]) {
     await page.keyboard.press(`${mod}+Shift+P`);
     await page.getByPlaceholder("Tapez une commande…").fill(legacy);
     await page.getByText("Aucune commande").or(page.getByRole("listbox")).first().waitFor();
@@ -780,101 +873,6 @@ test("consommation et déploiement : accessibles depuis la barre d'activité, pl
     0,
   );
   assert.equal(await page.locator(".mermaid, figure.diagram").count(), 0);
-});
-
-test("déploiement : analyse, propositions, choix, secret jamais réaffiché (sans réseau)", async () => {
-  // Projet MERN minimal ajouté au projet de test : un front (Vite/React) et un back (Express + Mongoose).
-  mkdirSync(join(projectDir, "client"), { recursive: true });
-  mkdirSync(join(projectDir, "server"), { recursive: true });
-  writeFileSync(
-    join(projectDir, "client", "package.json"),
-    JSON.stringify({
-      name: "stock-client",
-      scripts: { build: "vite build" },
-      dependencies: { react: "19", vite: "7" },
-    }),
-  );
-  writeFileSync(join(projectDir, "client", ".env.example"), "VITE_API_URL=http://localhost:3000\n");
-  writeFileSync(
-    join(projectDir, "server", "package.json"),
-    JSON.stringify({
-      name: "stock-api",
-      scripts: { start: "node index.js" },
-      dependencies: { express: "5", mongoose: "8" },
-    }),
-  );
-  writeFileSync(join(projectDir, "server", ".env.example"), "MONGODB_URI=\nJWT_SECRET=change-me\n");
-
-  // Entrée dans la barre d'activité.
-  await page.getByRole("navigation", { name: "Barre d'activité" }).getByRole("button", { name: "Déploiement" }).click();
-  const panel = page.getByTestId("deployment-panel");
-  await panel.getByRole("heading", { level: 2, name: "Déploiement" }).waitFor({ timeout: 15_000 });
-  const analyze = panel.getByRole("button", { name: /Analyser mon projet|Réanalyser/ });
-  await analyze.click();
-  // Résumé : composants détectés avec leurs variables attendues.
-  const profile = panel.getByTestId("deploy-profile");
-  await profile.getByText("stock-client").waitFor({ timeout: 20_000 });
-  await profile.getByText("stock-api").waitFor();
-  await profile.getByText("JWT_SECRET").waitFor();
-  await profile.getByText("mongodb", { exact: true }).waitFor();
-  // Propositions comparables avec schéma de placement, coût et badge d'origine.
-  const cards = panel.getByTestId("proposal-card");
-  await cards.first().waitFor();
-  assert.ok((await cards.count()) >= 2, "au moins deux propositions");
-  const first = cards.first();
-  assert.ok((await first.locator(".placement-row").count()) >= 2);
-  await first.getByText("Catalogue", { exact: true }).waitFor();
-  await first.getByText("Coût mensuel").waitFor();
-  await panel.getByTestId("deploy-lead").getByLabel("Votre demande").waitFor();
-  await shot("14-deploiement-propositions");
-
-  // Choix d'une proposition -> étapes « Préparer » puis « Déployer ».
-  await first.getByRole("button", { name: "Choisir" }).click();
-  await first.getByText("Choisie", { exact: true }).waitFor();
-  const prepare = panel.getByTestId("deploy-prepare");
-  await prepare.waitFor();
-  assert.ok((await panel.getByTestId("deploy-step").count()) >= 1);
-  // Étape automatique sans ses prérequis (jetons, paramètres, étapes amont) : « Lancer » désactivé, liste cliquable.
-  const blocked = panel
-    .getByTestId("deploy-step")
-    .filter({ has: page.getByTestId("step-missing") })
-    .first();
-  await blocked.waitFor();
-  assert.equal(await blocked.getByRole("button", { name: "Lancer" }).isDisabled(), true);
-  const missingLink = blocked.getByTestId("step-missing").getByRole("button").first();
-  await missingLink.click();
-  await page.waitForFunction(() => (document.activeElement?.id ?? "").startsWith("dplan-"));
-
-  // Saisie d'un secret : le champ est vidé aussitôt, la valeur n'apparaît nulle part dans le DOM.
-  const secretValue = "e2e-ultra-secret-value-123456";
-  const field = prepare.locator('.secret-field[data-ref="deploy.env.backend-1.jwt_secret"]');
-  await field.waitFor();
-  const input = field.locator('input[type="password"]');
-  await input.fill(secretValue);
-  await field.getByRole("button", { name: "Enregistrer" }).click();
-  assert.equal(await input.inputValue(), "");
-  // Coffre disponible : coche « enregistré » ; sinon, erreur expliquée en toast.
-  await field
-    .getByTestId("secret-present")
-    .or(page.locator("[data-sonner-toast]", { hasText: /coffre|indisponible/i }))
-    .first()
-    .waitFor({ timeout: 15_000 });
-  const html = await page.content();
-  assert.ok(!html.includes(secretValue), "le secret ne doit apparaître nulle part dans le DOM");
-  const values = await page.evaluate(() =>
-    [...document.querySelectorAll("input, textarea")].map((e) => (e as HTMLInputElement).value),
-  );
-  assert.ok(!values.some((v) => v.includes(secretValue)));
-  await shot("15-deploiement-preparer");
-
-  // Étape manuelle éventuelle : « Marquer comme fait » (aucune étape automatique lancée : pas de réseau).
-  const manual = panel.getByTestId("deploy-step").filter({ hasText: "Manuelle" }).first();
-  if ((await manual.count()) > 0) {
-    await manual.getByRole("button", { name: "Marquer comme fait" }).click();
-    await manual.getByRole("button", { name: "À refaire" }).waitFor();
-  }
-  await panel.getByTestId("deploy-step").first().scrollIntoViewIfNeeded();
-  await shot("16-deploiement-etapes");
 });
 
 test("dépôt d'un dossier sur le plan de travail : survol accepté (dragover) avec retour visuel", async () => {
@@ -966,12 +964,11 @@ test("palette avec projet : chaque commande s'exécute sans erreur", async () =>
   await page.getByTestId("workbench").waitFor();
 });
 
-test("ancien onglet Architecture dans une disposition sauvegardée : notification unique vers Déploiement", async () => {
+test("disposition sauvegardée contenant des vues retirées (Architecture, Déploiement) : rouverte proprement", async () => {
   await page.getByRole("button", { name: "Menu du projet" }).click();
   await page.getByRole("menuitem", { name: "Fermer le projet" }).click();
   const recent = page.getByTestId("recent-projects");
   await recent.getByText("stock-app", { exact: true }).first().waitFor();
-  // Disposition d'une ancienne version contenant l'onglet « Architecture ».
   await page.evaluate(() => {
     for (let i = 0; i < localStorage.length; i++) {
       const k = localStorage.key(i) ?? "";
@@ -980,17 +977,17 @@ test("ancien onglet Architecture dans une disposition sauvegardée : notificatio
         k,
         JSON.stringify({
           grid: { root: { type: "branch", data: [] }, width: 0, height: 0, orientation: "HORIZONTAL" },
-          panels: { "view:architecture": { id: "view:architecture", contentComponent: "architecture" } },
+          panels: {
+            "view:architecture": { id: "view:architecture", contentComponent: "architecture" },
+            "view:deployment": { id: "view:deployment", contentComponent: "deployment" },
+          },
         }),
       );
     }
   });
   await recent.getByRole("button", { name: /stock-app/ }).click();
   await page.getByTestId("workbench").waitFor();
-  const notice = page.locator("[data-sonner-toast]", { hasText: "La vue Architecture est remplacée par Déploiement" });
-  await notice.waitFor();
-  await notice.getByRole("button", { name: "Ouvrir Déploiement" }).click();
-  await page.getByTestId("deployment-panel").waitFor();
+  assert.equal(await page.locator(".tab-inner", { hasText: /Architecture|Déploiement/ }).count(), 0);
 });
 
 test("disposition sauvegardée par projet, aucun secret en stockage local", async () => {

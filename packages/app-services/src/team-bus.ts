@@ -57,6 +57,11 @@ readline.createInterface({ input: process.stdin }).on("line", async (line) => {
 });
 `;
 
+/** Sous Node (tests, outils), l'interpréteur courant ; sous Electron, aucun par défaut (voir `TeamBus`). */
+function defaultBusRuntime(): string | undefined {
+  return process.versions.electron ? undefined : process.execPath;
+}
+
 export class TeamBus {
   readonly #handlers: BusHandlers;
   readonly #tokens = new Map<string, BusIdentity>();
@@ -66,13 +71,20 @@ export class TeamBus {
   #script: string | undefined;
   socketPath: string | undefined;
 
-  constructor(handlers: BusHandlers) {
+  readonly #runtime: () => string | undefined;
+
+  /**
+   * `runtime` : interpréteur Node qui exécute le relais MCP. Jamais le binaire de l'application empaquetée : son
+   * fusible RunAsNode est coupé, `ELECTRON_RUN_AS_NODE` y est ignoré et lancerait une seconde instance de Nexus.
+   */
+  constructor(handlers: BusHandlers, runtime: () => string | undefined = defaultBusRuntime) {
     this.#handlers = handlers;
+    this.#runtime = runtime;
   }
 
-  /** Vrai une fois `start` réussi : sinon `register` ne fournit aucun serveur MCP (ne pas annoncer les outils). */
+  /** Vrai une fois `start` réussi ET un Node disponible : sinon `register` ne fournit aucun serveur MCP. */
   get available(): boolean {
-    return this.#listening;
+    return this.#listening && Boolean(this.#runtime());
   }
   #listening = false;
 
@@ -163,16 +175,16 @@ export class TeamBus {
 
   /** Jeton d'une tâche (valable jusqu'à `revoke`) et serveur MCP à donner à son agent. */
   register(id: BusIdentity): McpServerSpec | undefined {
-    if (!this.socketPath || !this.#script) return undefined;
+    const runtime = this.#runtime();
+    if (!this.socketPath || !this.#script || !runtime) return undefined;
     const token = randomBytes(24).toString("base64url");
     for (const [t, v] of this.#tokens) if (v.taskId === id.taskId) this.#tokens.delete(t);
     this.#tokens.set(token, id);
     return {
       name: "nexus",
-      command: process.execPath,
+      command: runtime,
       args: [this.#script],
-      // ELECTRON_RUN_AS_NODE : dans l'application, le binaire d'Electron exécute le script comme Node.
-      env: { NEXUS_BUS_SOCKET: this.socketPath, NEXUS_BUS_TOKEN: token, ELECTRON_RUN_AS_NODE: "1" },
+      env: { NEXUS_BUS_SOCKET: this.socketPath, NEXUS_BUS_TOKEN: token },
     };
   }
 

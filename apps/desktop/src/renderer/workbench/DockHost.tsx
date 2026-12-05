@@ -3,25 +3,24 @@
 import * as CM from "@radix-ui/react-context-menu";
 import type { DockviewGroupPanel, DockviewPanelApi } from "dockview";
 import {
-  Bot,
   ChevronDown,
   ChevronUp,
   Columns2,
-  Trash2,
+  Command as CommandIcon,
+  Cpu,
   FileSearch,
+  Gauge,
+  GitCompare,
+  Keyboard,
   Maximize2,
   Minimize2,
-  Orbit,
+  Network,
   Plus,
+  ScrollText,
   Settings,
   SquareTerminal,
+  Trash2,
   X,
-  GitCompare,
-  Command as CommandIcon,
-  CloudUpload,
-  Gauge,
-  ScrollText,
-  Keyboard,
 } from "lucide-react";
 import { lazy, memo, Suspense, useEffect, useRef, useState, type ComponentType, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
@@ -32,6 +31,7 @@ import { useEditorsStore } from "../stores/editors.ts";
 import { ACTIVE_STATUSES, shownLive, useSessionsStore } from "../stores/sessions.ts";
 import { useTerminalsStore } from "../stores/terminals.ts";
 import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
+import { LogoMark } from "../ui/Logo.tsx";
 import { Kbd, Skeleton, cx } from "../ui/primitives.tsx";
 import {
   getDock,
@@ -70,9 +70,6 @@ const AgentOutputPanel = lazy(() => import("../panels/BottomViews.tsx").then((m)
 const LogPanel = lazy(() => import("../panels/BottomViews.tsx").then((m) => ({ default: m.LogPanel })));
 const OrchestraPanel = lazy(() => import("../panels/OrchestraPanel.tsx").then((m) => ({ default: m.OrchestraPanel })));
 const UsagePanel = lazy(() => import("../panels/UsagePanel.tsx").then((m) => ({ default: m.UsagePanel })));
-const DeploymentPanel = lazy(() =>
-  import("../panels/DeploymentPanel.tsx").then((m) => ({ default: m.DeploymentPanel })),
-);
 
 const PANELS: Record<PanelComponent, ComponentType<PanelProps>> = {
   editor: EditorPanel,
@@ -85,19 +82,17 @@ const PANELS: Record<PanelComponent, ComponentType<PanelProps>> = {
   agentOutput: AgentOutputPanel,
   log: LogPanel,
   shortcuts: ShortcutsPanel,
-  deployment: DeploymentPanel,
 };
 
-const VIEW_ICONS: Partial<Record<PanelComponent, typeof Bot>> = {
+const VIEW_ICONS: Partial<Record<PanelComponent, typeof Cpu>> = {
   terminal: SquareTerminal,
-  session: Bot,
+  session: Cpu,
   settings: Settings,
   usage: Gauge,
-  orchestra: Orbit,
-  agentOutput: Bot,
+  orchestra: Network,
+  agentOutput: Cpu,
   log: ScrollText,
   shortcuts: Keyboard,
-  deployment: CloudUpload,
   diff: GitCompare,
 };
 
@@ -220,7 +215,9 @@ function PanelTab({ entry }: { entry: PortalEntry }) {
 
 function GroupActions({ group }: { group: DockviewGroupPanel }) {
   const t = useT();
-  const maximized = useDockState((s) => s.maximized);
+  // État global pour être notifié ; c'est CE groupe qui dit s'il est agrandi (sinon tous afficheraient « Restaurer »).
+  const anyMaximized = useDockState((s) => s.maximized);
+  const maximized = anyMaximized && group.api.isMaximized();
   const bottomMax = useDockState((s) => s.bottomMaximized);
   const [isEdge, setEdge] = useState(group.api.location.type === "edge");
   useEffect(() => {
@@ -309,8 +306,8 @@ function GroupActions({ group }: { group: DockviewGroupPanel }) {
 
 function Watermark() {
   const t = useT();
-  const items: Array<[string, string, string, typeof Bot]> = [
-    ["newSession", t("cmd.newSession"), "mod+shift+n", Bot],
+  const items: Array<[string, string, string, typeof Cpu]> = [
+    ["newSession", t("cmd.newSession"), "mod+shift+n", Cpu],
     ["quickOpen", t("cmd.quickOpen"), "mod+p", FileSearch],
     ["palette", t("cmd.palette"), "mod+shift+p", CommandIcon],
     ["togglePanel", t("cmd.togglePanel"), "mod+j", SquareTerminal],
@@ -318,9 +315,7 @@ function Watermark() {
   ];
   return (
     <div className="watermark">
-      <div className="watermark-logo" aria-hidden>
-        <span>N</span>
-      </div>
+      <LogoMark size={44} className="watermark-logo" />
       <p className="watermark-title">{t("dock.emptyTitle")}</p>
       <ul className="watermark-list">
         {items.map(([id, label, spec, Icon]) => (

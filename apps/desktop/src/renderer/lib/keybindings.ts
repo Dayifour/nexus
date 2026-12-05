@@ -8,8 +8,8 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { useProjectStore } from "../stores/project.ts";
 import { endRecentCycle } from "../workbench/dock.ts";
-import { COMMANDS, type CommandDef } from "./commands.ts";
-import { chordsOf, isModifierKey, matchShortcut } from "./shortcuts.ts";
+import { COMMANDS, executeCommand, type CommandDef } from "./commands.ts";
+import { chordsOf, isMac, isModifierKey, matchShortcut } from "./shortcuts.ts";
 
 /** Accord en attente de sa seconde touche (ex. « mod+k »), pour la barre d'état. */
 export const useChordState = create<{ pending?: string }>()(() => ({ pending: undefined }));
@@ -48,6 +48,9 @@ function eligible(cmd: CommandDef, ctx: KeyContext): boolean {
   return true;
 }
 
+/** Raccourci que le shell utilise lui-même (Ctrl+N historique, Alt+chiffre argument de readline…). */
+const isShellKey = (spec: string): boolean => /(^|\+)alt\+/.test(spec) || (!isMac && /^mod\+[a-z]$/.test(spec));
+
 /** Copie d'un événement clavier, rejouée sur l'éditeur (Monaco lit aussi `keyCode`). */
 function replayKey(target: HTMLElement, e: KeyboardEvent): void {
   const copy = new KeyboardEvent("keydown", {
@@ -73,7 +76,7 @@ function replayKey(target: HTMLElement, e: KeyboardEvent): void {
 function run(cmd: CommandDef, e: KeyboardEvent): void {
   e.preventDefault();
   e.stopPropagation();
-  void Promise.resolve(cmd.run()).catch(() => {});
+  executeCommand(cmd);
 }
 
 export function handleKeydown(e: KeyboardEvent): void {
@@ -128,12 +131,15 @@ export function handleKeydown(e: KeyboardEvent): void {
       if (ctx.inTerminal && cmd.terminalPassthrough) return;
       // Ctrl+W tapé dans le terminal reste au shell (efface un mot) ; Super+W ferme quand même le terminal.
       if (ctx.inTerminal && cmd.id === "editor.close" && !e.metaKey) return;
+      // Touches du shell (readline : Ctrl+lettre, Alt+…) : laissées au terminal sauf pour les commandes globales.
+      if (ctx.inTerminal && !cmd.global && cmd.when !== "terminal" && isShellKey(spec)) return;
       return run(cmd, e);
     }
   }
 
-  // Début d'accord (Ctrl+K…).
-  if (ctx.inDialog) return;
+  // Début d'accord (Ctrl+K…). Jamais dans le terminal : Ctrl+K y efface la fin de ligne (et la touche suivante serait
+  // perdue).
+  if (ctx.inDialog || (ctx.inTerminal && !isMac)) return;
   for (const cmd of COMMANDS) {
     if (cmd.native || (cmd.needsProject && !ctx.project)) continue;
     for (const spec of bindingsOf(cmd)) {

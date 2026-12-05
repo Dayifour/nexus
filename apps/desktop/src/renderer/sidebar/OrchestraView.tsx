@@ -1,12 +1,17 @@
 // Barre latérale « Orchestres » : lancer un orchestre, retrouver ceux du projet (phase en direct, recherche).
-import { Orbit, Plus, RefreshCw, Search } from "lucide-react";
+import * as CM from "@radix-ui/react-context-menu";
+import { Copy, Network, Plus, RefreshCw, Search, Trash2 } from "lucide-react";
+import { toast } from "sonner";
+import { call } from "../api.ts";
+import { errorText } from "../lib/actions.ts";
+import { confirmAction } from "../ui/dialog.tsx";
 import { useEffect, useMemo, useState } from "react";
-import { useT, useTd } from "../i18n/index.ts";
+import { tNow, useT, useTd } from "../i18n/index.ts";
 import { useAppStore } from "../stores/app.ts";
 import { useOrchestraStore } from "../stores/orchestra.ts";
 import { AgentAvatar, agentName, familyOf } from "../ui/AgentAvatar.tsx";
 import { Button, EmptyState, ErrorNotice, IconButton, SectionTitle, Skeleton, cx } from "../ui/primitives.tsx";
-import { openOrchestra, useDockState } from "../workbench/dock.ts";
+import { getDock, openOrchestra, useDockState } from "../workbench/dock.ts";
 import { relativeTime } from "./AgentsView.tsx";
 
 const LIVE = new Set(["planning", "awaiting_approval", "running", "summarizing"]);
@@ -20,6 +25,26 @@ interface Row {
   members: string[];
 }
 
+/** Suppression confirmée : état, fil et copie de travail (travail non intégré perdu). */
+async function deleteOrchestra(r: Row): Promise<void> {
+  const ok = await confirmAction({
+    title: tNow("orch.deleteTitle", { name: r.goal.split("\n")[0]!.slice(0, 80) }),
+    body: tNow("orch.deleteBody"),
+    confirmLabel: tNow("common.delete"),
+    cancelLabel: tNow("common.cancel"),
+    danger: true,
+  });
+  if (!ok) return;
+  try {
+    await call("orchestra.delete", { missionId: r.missionId });
+  } catch (e) {
+    toast.error(errorText(e));
+    return;
+  }
+  getDock()?.getPanel(`orchestra:${r.missionId}`)?.api.close();
+  void useOrchestraStore.getState().refresh();
+}
+
 export function OrchestraView() {
   const t = useT();
   const td = useTd();
@@ -31,8 +56,9 @@ export function OrchestraView() {
   const [query, setQuery] = useState("");
 
   useEffect(() => {
-    if (!list.data && !list.loading) void refresh();
-  }, [list.data, list.loading, refresh]);
+    // Un seul essai automatique : en cas d'échec, l'erreur reste affichée (bouton Rafraîchir), sans boucle d'appels.
+    if (!list.data && !list.loading && !list.error) void refresh();
+  }, [list.data, list.loading, list.error, refresh]);
 
   // Orchestres connus + ceux dont le fil arrive en direct avant le prochain rafraîchissement de la liste.
   const rows = useMemo<Row[]>(() => {
@@ -60,7 +86,7 @@ export function OrchestraView() {
   }, [list.data, live, query, t]);
 
   return (
-    <div className="sidebar-view" aria-label={t("view.orchestra")}>
+    <section className="sidebar-view" aria-label={t("view.orchestra")}>
       <SectionTitle
         actions={
           <IconButton size="sm" label={t("common.refresh")} onClick={() => void refresh()}>
@@ -74,13 +100,13 @@ export function OrchestraView() {
         <Button
           variant="primary"
           size="lg"
-          className="w-full orch-launch"
+          className="w-full"
           icon={<Plus size={16} />}
           onClick={() => useAppStore.getState().setOrchestraDialogOpen(true)}
         >
           {t("orch.launchShort")}
         </Button>
-        <p className="text-[11.5px] text-fg-subtle mt-2 leading-snug">{t("orch.tagline")}</p>
+        <p className="text-[12px] text-fg-subtle mt-2 leading-snug">{t("orch.tagline")}</p>
       </div>
       <div className="px-3 pb-2">
         <label className="relative block">
@@ -105,41 +131,73 @@ export function OrchestraView() {
           </div>
         )}
         {rows.length === 0 && !list.loading && (
-          <EmptyState icon={<Orbit size={24} />} title={query ? t("orch.noMatch") : t("orch.emptyTitle")}>
+          <EmptyState icon={<Network size={24} />} title={query ? t("orch.noMatch") : t("orch.emptyTitle")}>
             {query ? null : t("orch.emptyBody")}
           </EmptyState>
         )}
         {rows.map((r) => (
-          <button
-            key={r.missionId}
-            type="button"
-            className={cx("session-row orch-row", activeId === `orchestra:${r.missionId}` && "is-active")}
-            onClick={() => openOrchestra(r.missionId, r.goal.split("\n")[0] ?? r.goal)}
-            data-testid="orchestra-row"
-          >
-            <span
-              className={cx("orch-phase-dot", r.phase && `is-${r.phase}`, r.phase && LIVE.has(r.phase) && "is-live")}
-              aria-hidden
-            />
-            <span className="min-w-0 flex-1">
-              <span className="session-row-title">{r.goal}</span>
-              <span className="session-row-meta">
-                {r.phase ? td("orch.phase.", r.phase) : t("orch.phase.running")}
-                {r.members.length > 0 && (
-                  <span className="orch-row-avatars" aria-label={r.members.map(agentName).join(", ")}>
-                    {[...new Set([r.lead, ...r.members].filter((x): x is string => Boolean(x)))]
-                      .slice(0, 5)
-                      .map((m) => (
-                        <AgentAvatar key={m} label={agentName(m)} family={familyOf(m)} size={14} lead={m === r.lead} />
-                      ))}
+          <CM.Root key={r.missionId}>
+            <CM.Trigger asChild>
+              <button
+                key={r.missionId}
+                type="button"
+                className={cx("session-row orch-row", activeId === `orchestra:${r.missionId}` && "is-active")}
+                onClick={() => openOrchestra(r.missionId, r.goal.split("\n")[0] ?? r.goal)}
+                data-testid="orchestra-row"
+              >
+                <span
+                  className={cx(
+                    "orch-phase-dot",
+                    r.phase && `is-${r.phase}`,
+                    r.phase && LIVE.has(r.phase) && "is-live",
+                  )}
+                  aria-hidden
+                />
+                <span className="min-w-0 flex-1">
+                  <span className="session-row-title">{r.goal}</span>
+                  <span className="session-row-meta">
+                    {r.phase ? td("orch.phase.", r.phase) : t("orch.phase.running")}
+                    {r.members.length > 0 && (
+                      <span className="orch-row-avatars" aria-label={r.members.map(agentName).join(", ")}>
+                        {[...new Set([r.lead, ...r.members].filter((x): x is string => Boolean(x)))]
+                          .slice(0, 5)
+                          .map((m) => (
+                            <AgentAvatar key={m} label={agentName(m)} family={familyOf(m)} size={14} />
+                          ))}
+                      </span>
+                    )}
                   </span>
+                </span>
+                {r.createdAt && <span className="session-row-time">{relativeTime(r.createdAt, lang)}</span>}
+              </button>
+            </CM.Trigger>
+            <CM.Portal>
+              <CM.Content className="menu" collisionPadding={8}>
+                <CM.Item
+                  className="menu-item"
+                  onSelect={() => openOrchestra(r.missionId, r.goal.split("\n")[0] ?? r.goal)}
+                >
+                  <Network size={14} /> {t("orch.open")}
+                </CM.Item>
+                <CM.Item
+                  className="menu-item"
+                  onSelect={() => void navigator.clipboard?.writeText(r.goal).catch(() => {})}
+                >
+                  <Copy size={14} /> {t("orch.copyGoal")}
+                </CM.Item>
+                {!(r.phase && LIVE.has(r.phase)) && (
+                  <>
+                    <CM.Separator className="menu-sep" />
+                    <CM.Item className="menu-item menu-danger" onSelect={() => void deleteOrchestra(r)}>
+                      <Trash2 size={14} /> {t("orch.delete")}
+                    </CM.Item>
+                  </>
                 )}
-              </span>
-            </span>
-            {r.createdAt && <span className="session-row-time">{relativeTime(r.createdAt, lang)}</span>}
-          </button>
+              </CM.Content>
+            </CM.Portal>
+          </CM.Root>
         ))}
       </div>
-    </div>
+    </section>
   );
 }

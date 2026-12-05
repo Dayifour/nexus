@@ -64,7 +64,7 @@ interface SessionsState {
   start(input: { connectorId: string; prompt: string; mode: SessionMode; title?: string }): Promise<string>;
   followUp(taskId: string, prompt: string): Promise<void>;
   cancel(taskId: string): Promise<void>;
-  review(taskId: string, decision: "approve" | "request_changes"): Promise<void>;
+  review(taskId: string, decision: "approve" | "request_changes", feedback?: string): Promise<void>;
   loadDiff(taskId: string): Promise<void>;
 }
 
@@ -156,7 +156,18 @@ export const useSessionsStore = create<SessionsState>()((set, get) => ({
     return r;
   },
   reset(projectId) {
-    set({ projectId, list: { loading: false }, diffs: {} });
+    // Tout l'état propre au projet précédent est oublié (quotas, états en direct, refus de la sandbox…).
+    set({
+      projectId,
+      list: { loading: false },
+      diffs: {},
+      prompts: {},
+      live: {},
+      // Quotas : propres au compte de l'agent, pas au projet (gardés au changement de projet).
+      interactive: {},
+      followUps: {},
+      denials: {},
+    });
   },
   async refresh() {
     const projectId = get().projectId;
@@ -204,8 +215,8 @@ export const useSessionsStore = create<SessionsState>()((set, get) => ({
     await call("tasks.cancel", { taskId });
     void get().refresh();
   },
-  async review(taskId, decision) {
-    await call("tasks.review", { taskId, decision });
+  async review(taskId, decision, feedback) {
+    await call("tasks.review", { taskId, decision, ...(feedback && { feedback }) });
     void get().refresh();
   },
   async loadDiff(taskId) {

@@ -82,15 +82,21 @@ export class TerminalManager {
   ): { terminalId: string; shell: string; cwd: string } {
     if (this.#terminals.size >= MAX_TERMINALS) throw new Error(`Trop de terminaux ouverts (maximum ${MAX_TERMINALS})`);
     if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new Error("Dossier du terminal introuvable");
+    // Shell de l'utilisateur ; sous Windows, PowerShell (ou COMSPEC) sans option de connexion.
+    const win = process.platform === "win32";
     const shell =
       command?.file ??
-      (this.#env.SHELL && existsSync(this.#env.SHELL)
-        ? this.#env.SHELL
-        : existsSync("/bin/bash")
-          ? "/bin/bash"
-          : "/bin/sh");
+      (win
+        ? this.#env.COMSPEC && /pwsh|powershell/i.test(this.#env.COMSPEC)
+          ? this.#env.COMSPEC
+          : "powershell.exe"
+        : this.#env.SHELL && existsSync(this.#env.SHELL)
+          ? this.#env.SHELL
+          : existsSync("/bin/bash")
+            ? "/bin/bash"
+            : "/bin/sh");
     const terminalId = randomUUID();
-    const pty = this.#module().spawn(shell, command?.args ?? ["-l"], {
+    const pty = this.#module().spawn(shell, command?.args ?? (win ? [] : ["-l"]), {
       name: "xterm-256color",
       cols,
       rows,

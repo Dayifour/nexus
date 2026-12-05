@@ -1,5 +1,6 @@
 // Création d'une pull request (`git.createPr`, via gh côté main) : titre, description, base, brouillon.
 // L'URL renvoyée est affichée dans un champ copiable ; aucune ouverture externe automatique.
+import { useGitStore } from "../stores/git.ts";
 import { Check, Copy, GitPullRequest } from "lucide-react";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
@@ -30,7 +31,8 @@ export function CreatePrDialog() {
   const projectId = useProjectStore((s) => s.current?.projectId);
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
-  const [base, setBase] = useState("main");
+  const defaultBase = useGitStore((s) => s.status.data?.defaultBranch) ?? "main";
+  const [base, setBase] = useState(defaultBase);
   const [draft, setDraft] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<NexusError>();
@@ -41,12 +43,13 @@ export function CreatePrDialog() {
   useEffect(() => {
     if (!open) return;
     setTitle(defaultTitle);
+    setBase(defaultBase);
     setBody("");
     setError(undefined);
     setUnavailable(false);
     setUrl(undefined);
     setCopied(false);
-  }, [open, defaultTitle]);
+  }, [open, defaultTitle, defaultBase]);
 
   const submit = async () => {
     if (!projectId || !title.trim() || busy) return;
@@ -58,11 +61,11 @@ export function CreatePrDialog() {
         projectId,
         title: title.trim(),
         body,
-        base: base.trim() || "main",
+        base: base.trim() || defaultBase,
         draft,
         ...(taskId && { taskId }),
       });
-      setUrl(r.url);
+      if (r.url) setUrl(r.url);
     } catch (e) {
       if (isUnavailable(e)) setUnavailable(true);
       else setError(toNexusError(e, "git.createPr"));

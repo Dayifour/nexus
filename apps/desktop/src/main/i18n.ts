@@ -11,6 +11,9 @@ const fr = {
   "dialog.import.title": "Importer un projet",
   "dialog.cancel": "Annuler",
   "dialog.allow": "Autoriser",
+  "startup.failedTitle": "Nexus AI n'a pas pu démarrer",
+  "startup.failed":
+    "Les données de Nexus n'ont pas pu être ouvertes (une autre instance les utilise peut-être, ou le disque est plein).\n\nDétail : {detail}",
   "notify.needs_input": "attend votre réponse",
   "notify.idle": "a terminé son tour",
   "notify.done": "a terminé",
@@ -46,6 +49,9 @@ const en: Record<MainKey, string> = {
   "dialog.import.title": "Import project",
   "dialog.cancel": "Cancel",
   "dialog.allow": "Allow",
+  "startup.failedTitle": "Nexus AI could not start",
+  "startup.failed":
+    "Nexus data could not be opened (another instance may be using it, or the disk is full).\n\nDetails: {detail}",
   "notify.needs_input": "is waiting for your answer",
   "notify.idle": "finished its turn",
   "notify.done": "has finished",

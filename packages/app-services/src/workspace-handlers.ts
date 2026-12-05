@@ -1,6 +1,7 @@
 // Handlers de l'espace de travail façon IDE : projets, fichiers, terminaux, sessions d'agent simples, Git, réglages.
+import { localizeMessage } from "./messages.ts";
 import { existsSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, join, sep } from "node:path";
+import { basename, isAbsolute, join, sep } from "node:path";
 import type { Capability, PermissionMode } from "@nexus/contracts";
 import { OWNER } from "@nexus/core";
 import { locateGit } from "@nexus/git";
@@ -26,6 +27,19 @@ const SESSION_MODE: Partial<Record<PermissionMode, "autonomous" | "sandboxed" | 
   manual: "supervised",
 };
 const SESSIONS_TEAM = "Agents";
+
+/** File d'attente par clé : les sections critiques de même clé s'exécutent l'une après l'autre. */
+const queues = new Map<string, Promise<unknown>>();
+function serialized<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = queues.get(key) ?? Promise.resolve();
+  const run = prev.then(fn, fn);
+  const tail = run.catch(() => undefined);
+  queues.set(key, tail);
+  void tail.then(() => {
+    if (queues.get(key) === tail) queues.delete(key);
+  });
+  return run;
+}
 
 export function createWorkspaceHandlers(
   svc: AppServices,
@@ -102,38 +116,43 @@ export function createWorkspaceHandlers(
         "Les modes sandbox et validation travaillent sur une copie Git : initialisez d'abord un dépôt Git (ou choisissez Autonome).",
       );
     }
-    let team = await core.store.prisma.team.findFirst({
-      where: { projectId: p.id, name: SESSIONS_TEAM },
-      include: { members: true },
-    });
-    if (!team) {
-      await core.teams.create({ projectId: p.id, name: SESSIONS_TEAM, governanceMode: "MANUAL" }, OWNER);
-      team = await core.store.prisma.team.findFirst({
+    // Équipe « Sessions » et profil d'agent créés une seule fois, même quand plusieurs sessions démarrent en même temps
+    // (comparaison d'agents) : sinon contrainte d'unicité ou conflit de version pour toutes sauf une.
+    const { team, agent } = await serialized(`profiles:${p.id}`, async () => {
+      let team = await core.store.prisma.team.findFirst({
         where: { projectId: p.id, name: SESSIONS_TEAM },
         include: { members: true },
       });
-    }
-    let agent = team!.members.find((m) => m.connectorId === req.connectorId && m.permissionMode === mode);
-    if (!agent) {
-      const id = await core.teams.addAgent(
-        team!.id,
-        {
-          role: "Agent",
-          displayName: connector.manifest.displayName,
-          connectorId: req.connectorId,
-          permissionMode: mode,
-          authMode: connector.manifest.authModes[0] ?? "vendor-login",
-          capabilities: connector.manifest.capabilities as Capability[],
-        },
-        OWNER,
-      );
-      agent = (await core.store.prisma.agentProfile.findUnique({ where: { id } }))!;
-    }
+      if (!team) {
+        await core.teams.create({ projectId: p.id, name: SESSIONS_TEAM, governanceMode: "MANUAL" }, OWNER);
+        team = await core.store.prisma.team.findFirst({
+          where: { projectId: p.id, name: SESSIONS_TEAM },
+          include: { members: true },
+        });
+      }
+      let agent = team!.members.find((m) => m.connectorId === req.connectorId && m.permissionMode === mode);
+      if (!agent) {
+        const id = await core.teams.addAgent(
+          team!.id,
+          {
+            role: "Agent",
+            displayName: connector.manifest.displayName,
+            connectorId: req.connectorId,
+            permissionMode: mode,
+            authMode: connector.manifest.authModes[0] ?? "vendor-login",
+            capabilities: connector.manifest.capabilities as Capability[],
+          },
+          OWNER,
+        );
+        agent = (await core.store.prisma.agentProfile.findUnique({ where: { id } }))!;
+      }
+      return { team: team!, agent };
+    });
     const prompt = req.prompt ?? "";
     const title =
       req.title ?? ((prompt.split("\n")[0] ?? "").slice(0, 80) || `Session ${connector.manifest.displayName}`);
     const mission = await core.missions.create(
-      { projectId: p.id, teamId: team!.id, title, prompt: prompt || title },
+      { projectId: p.id, teamId: team.id, title, prompt: prompt || title },
       OWNER,
     );
     const [taskId] = await core.missions.addTasks(
@@ -153,6 +172,55 @@ export function createWorkspaceHandlers(
     await core.missions.setStatus(mission.missionId, "active", OWNER);
     const binary = inventory.find((r) => r.connectorId === req.connectorId)?.path;
     return { taskId: taskId!, missionId: mission.missionId, project: p, mode, binary };
+  };
+
+  /** Échec de lancement d'un agent en terminal : cause connue montrée telle quelle, sinon message générique (et journal). */
+  const launchFailure = (e: unknown, generic: string) => {
+    const msg = (e as Error)?.message ?? "";
+    if (msg === "sandbox_unavailable") return exposed("unavailable", "Sandbox indisponible sur cette machine");
+    if (msg === "session_already_open") return exposed("conflict", "Cette session est déjà ouverte");
+    if (/^(Trop de terminaux ouverts|Dossier du terminal introuvable)/.test(msg)) return exposed("unavailable", msg);
+    console.error(`[nexus] ${generic}`, e);
+    return exposed("unavailable", generic);
+  };
+
+  /** Rouvre le terminal d'une session interactive (reprise de sa conversation), avec un message éventuel. */
+  const resumeInteractive = async (taskId: string, cols: number, rows: number, prompt?: string) => {
+    const open = svc.interactive.get(taskId);
+    if (open) return { terminalId: open.terminalId };
+    const task = await core.missions.getTask(taskId);
+    if (["running", "queued"].includes(task.status)) throw exposed("conflict", "La session est déjà en cours");
+    const agent = task.assignedAgentId
+      ? await core.store.prisma.agentProfile.findUnique({ where: { id: task.assignedAgentId } })
+      : null;
+    if (!agent) throw exposed("not_found", "Agent introuvable");
+    const binary = (await svc.inventory()).find((r) => r.connectorId === agent.connectorId)?.path;
+    if (!binary) throw exposed("unavailable", `${agent.connectorId} n'est pas installé`);
+    const mission = await core.missions.get(task.missionId);
+    const p = await project(mission.projectId);
+    // Session native d'un run non interactif précédent, sinon celle de la session interactive (= identifiant de tâche).
+    const lastRun = await core.store.prisma.agentRun.findFirst({
+      where: { taskId: taskId },
+      orderBy: { startedAt: "desc" },
+    });
+    try {
+      const terminalId = await svc.interactive.start({
+        taskId: taskId,
+        connectorId: agent.connectorId,
+        binary,
+        mode: agent.permissionMode as PermissionMode,
+        workspace: await svc.workspaceFor(taskId),
+        protectEnvFiles: p.protectEnvFiles,
+        resume: true,
+        ...(prompt && { prompt }),
+        ...(lastRun?.nativeSessionId && { sessionId: lastRun.nativeSessionId }),
+        cols: cols,
+        rows: rows,
+      });
+      return { terminalId };
+    } catch (e) {
+      throw launchFailure(e, "Impossible de relancer l'agent");
+    }
   };
 
   const handlers: AppHandlers = {
@@ -179,6 +247,12 @@ export function createWorkspaceHandlers(
             out.push({ ...(await core.projects.get(p.id)), lastOpenedAt: r.lastOpenedAt });
         }
         return out;
+      }),
+
+    "projects.forgetRecent": (req) =>
+      guard(() => {
+        svc.settings.forgetRecent(req.projectId);
+        return { ok: true as const };
       }),
 
     "files.create": (req) =>
@@ -213,7 +287,7 @@ export function createWorkspaceHandlers(
         const ws = await workspace(req.projectId);
         let cwd = ws.root;
         if (req.cwd) {
-          if (!req.cwd.startsWith("/")) cwd = ws.resolve(req.cwd);
+          if (!isAbsolute(req.cwd)) cwd = ws.resolve(req.cwd);
           else {
             if (!existsSync(req.cwd)) throw exposed("not_found", "Dossier introuvable");
             cwd = realpathSync(req.cwd);
@@ -265,8 +339,21 @@ export function createWorkspaceHandlers(
     "sessions.startInteractive": (req) =>
       guard(async () => {
         const s = await createSession(req);
-        if (!s.binary) throw exposed("unavailable", `${req.connectorId} n'est pas installé`);
-        const workspacePath = await svc.workspaceFor(s.taskId);
+        // Lancement impossible : la session tout juste créée (tâche, copie isolée) est retirée, jamais laissée orpheline.
+        const discard = async () => {
+          const t = await core.missions.getTask(s.taskId).catch(() => undefined);
+          if (t && !["failed", "cancelled", "completed"].includes(t.status))
+            await core.missions.transition(s.taskId, "failed", OWNER, { failureCode: "spawn_failed" }).catch(() => {});
+          await Promise.resolve(handlers["sessions.delete"]!({ taskId: s.taskId })).catch(() => undefined);
+        };
+        if (!s.binary) {
+          await discard();
+          throw exposed("unavailable", `${req.connectorId} n'est pas installé`);
+        }
+        const workspacePath = await svc.workspaceFor(s.taskId).catch(async (e: unknown) => {
+          await discard();
+          throw e;
+        });
         try {
           const terminalId = await svc.interactive.start({
             taskId: s.taskId,
@@ -282,12 +369,8 @@ export function createWorkspaceHandlers(
           });
           return { taskId: s.taskId, missionId: s.missionId, terminalId, workspacePath };
         } catch (e) {
-          throw exposed(
-            "unavailable",
-            (e as Error).message === "sandbox_unavailable"
-              ? "Sandbox indisponible sur cette machine"
-              : "Impossible de lancer l'agent",
-          );
+          await discard();
+          throw launchFailure(e, "Impossible de lancer l'agent");
         }
       }),
     "sessions.startMany": (req) =>
@@ -317,7 +400,9 @@ export function createWorkspaceHandlers(
               const r = await handlers["sessions.start"]!(one);
               return { connectorId, taskId: r.taskId };
             } catch (e) {
-              return { connectorId, error: ((e as Error).message || "échec").slice(0, 300) };
+              // Appel direct des gestionnaires internes : la traduction de la frontière IPC ne s'applique pas ici.
+              const msg = localizeMessage((e as Error).message || "échec", svc.settings.get().language);
+              return { connectorId, error: msg.slice(0, 300) };
             }
           }),
         );
@@ -341,6 +426,12 @@ export function createWorkspaceHandlers(
         return { ok: true as const };
       }),
     "orchestra.changes": (req) => guard(() => svc.orchestra.changes(req.missionId)),
+    "orchestra.delete": (req) =>
+      guard(async () => {
+        await svc.orchestra.delete(req.missionId);
+        return { ok: true as const };
+      }),
+    "orchestra.fileDiff": (req) => guard(() => svc.orchestra.fileDiff(req.missionId, req.path)),
     "orchestra.merge": (req) => guard(async () => ({ summary: await svc.orchestra.merge(req.missionId) })),
     "orchestra.message": (req) =>
       guard(() => {
@@ -373,48 +464,7 @@ export function createWorkspaceHandlers(
         const max = 1024 * 1024;
         return { data: buf.subarray(Math.max(0, buf.length - max)).toString("utf8"), truncated: buf.length > max };
       }),
-    "sessions.resumeInteractive": (req) =>
-      guard(async () => {
-        const open = svc.interactive.get(req.taskId);
-        if (open) return { terminalId: open.terminalId };
-        const task = await core.missions.getTask(req.taskId);
-        if (["running", "queued"].includes(task.status)) throw exposed("conflict", "La session est déjà en cours");
-        const agent = task.assignedAgentId
-          ? await core.store.prisma.agentProfile.findUnique({ where: { id: task.assignedAgentId } })
-          : null;
-        if (!agent) throw exposed("not_found", "Agent introuvable");
-        const binary = (await svc.inventory()).find((r) => r.connectorId === agent.connectorId)?.path;
-        if (!binary) throw exposed("unavailable", `${agent.connectorId} n'est pas installé`);
-        const mission = await core.missions.get(task.missionId);
-        const p = await project(mission.projectId);
-        // Session native d'un run non interactif précédent, sinon celle de la session interactive (= identifiant de tâche).
-        const lastRun = await core.store.prisma.agentRun.findFirst({
-          where: { taskId: req.taskId },
-          orderBy: { startedAt: "desc" },
-        });
-        try {
-          const terminalId = await svc.interactive.start({
-            taskId: req.taskId,
-            connectorId: agent.connectorId,
-            binary,
-            mode: agent.permissionMode as PermissionMode,
-            workspace: await svc.workspaceFor(req.taskId),
-            protectEnvFiles: p.protectEnvFiles,
-            resume: true,
-            ...(lastRun?.nativeSessionId && { sessionId: lastRun.nativeSessionId }),
-            cols: req.cols,
-            rows: req.rows,
-          });
-          return { terminalId };
-        } catch (e) {
-          throw exposed(
-            "unavailable",
-            (e as Error).message === "sandbox_unavailable"
-              ? "Sandbox indisponible sur cette machine"
-              : "Impossible de relancer l'agent",
-          );
-        }
-      }),
+    "sessions.resumeInteractive": (req) => guard(() => resumeInteractive(req.taskId, req.cols, req.rows)),
     "sessions.list": (req) =>
       guard(async () => {
         const p = await project(req.projectId);
@@ -435,6 +485,10 @@ export function createWorkspaceHandlers(
         const prompts = new Map(missions.map((m) => [m.id, m.prompt]));
         const out = [];
         const hidden = deleted();
+        // Worktrees listés une seule fois pour toute la liste (et non un processus git par session).
+        const worktrees = new Map(
+          (svc.git ? await svc.git.listTaskWorktrees(p.rootPath).catch(() => []) : []).map((w) => [w.branch, w.path]),
+        );
         for (const t of tasks.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))) {
           if (hidden.has(t.id)) continue;
           const a = t.assignedAgentId ? agents.get(t.assignedAgentId) : undefined;
@@ -449,7 +503,7 @@ export function createWorkspaceHandlers(
             mode,
             status: t.status,
             updatedAt: t.updatedAt,
-            workspacePath: mode === "autonomous" ? p.rootPath : await sessionDir(t.id, p.rootPath),
+            workspacePath: mode === "autonomous" ? p.rootPath : (worktrees.get(`nexus/task-${t.id}`) ?? p.rootPath),
             ...(live && { terminalId: live.terminalId, agentStatus: live.status }),
             ...(prompts.get(t.missionId) && { prompt: prompts.get(t.missionId) }),
             ...(t.lastFailureCode && { lastFailureCode: t.lastFailureCode }),
@@ -463,11 +517,17 @@ export function createWorkspaceHandlers(
         // Session ouverte dans le terminal de l'agent : le message y est tapé, comme si l'utilisateur l'écrivait.
         const live = svc.interactive.get(req.taskId);
         if (live) {
-          svc.terminals.write(live.terminalId, `${req.prompt.replace(/\r?\n/g, " ")}\r`);
+          svc.interactive.type(live.terminalId, req.prompt);
           return { ok: true as const };
         }
         const task = await core.missions.getTask(req.taskId);
         if (["running", "queued"].includes(task.status)) throw exposed("conflict", "La session est déjà en cours");
+        // Session menée dans le terminal (aucune exécution non interactive) : sa conversation est reprise dans le
+        // terminal avec ce message, au lieu d'une nouvelle conversation sans contexte.
+        if ((await core.store.prisma.agentRun.count({ where: { taskId: req.taskId } })) === 0) {
+          await resumeInteractive(req.taskId, 120, 32, req.prompt);
+          return { ok: true as const };
+        }
         core.runs.execute(req.taskId, OWNER, { resume: true, prompt: req.prompt }).catch(() => undefined);
         return { ok: true as const };
       }),
@@ -497,7 +557,10 @@ export function createWorkspaceHandlers(
         const p = await project(req.projectId);
         const plan = await svc.github.preparePush(p.rootPath, req.branch, req.remote);
         if (plan.blocked) return { ok: false, blockedReasons: plan.blockedReasons };
-        // L'utilisateur a confirmé dans l'interface : l'approbation est créée et accordée en une fois, liée au plan exact.
+        // Confirmation native du processus principal (le renderer n'est pas fiable), liée au plan exact affiché.
+        if (!svc.dialogs.confirm) throw exposed("unavailable", "Confirmation indisponible : envoi refusé");
+        if (!(await svc.dialogs.confirm("Envoyer les commits vers le dépôt distant ?", plan.summary)))
+          return { ok: false, blockedReasons: [], cancelled: true };
         const a = await core.approvals.request(
           { action: "git_push", projectId: p.id, summary: plan.summary, plan: plan.approvalPlan },
           OWNER,
@@ -526,7 +589,10 @@ export function createWorkspaceHandlers(
           draft: req.draft ?? false,
         };
         const plan = await svc.github.preparePullRequest(dir, input);
-        // Confirmée dans l'interface : approbation créée et accordée en une fois, liée au plan exact.
+        // Confirmation native du processus principal, liée au plan exact affiché.
+        if (!svc.dialogs.confirm) throw exposed("unavailable", "Confirmation indisponible : création de PR refusée");
+        if (!(await svc.dialogs.confirm("Créer la pull request sur GitHub ?", plan.summary)))
+          return { cancelled: true };
         const a = await core.approvals.request(
           { action: "github_pr_create", projectId: p.id, summary: plan.summary, plan: plan.approvalPlan },
           OWNER,

@@ -218,7 +218,8 @@ export function Explorer() {
         }
         break;
       case "F2":
-        if (cur) {
+        // Fichier protégé (.env…) : le renommage est refusé par le service, il n'est donc pas proposé.
+        if (cur && !cur.protected) {
           e.preventDefault();
           store.setInline({ mode: "rename", path: cur.path });
         }
@@ -257,12 +258,14 @@ export function Explorer() {
           {entry && (
             <>
               <CM.Separator className="menu-sep" />
-              <CM.Item className="menu-item" onSelect={() => store.setInline({ mode: "rename", path: entry.path })}>
-                <Pencil size={14} /> {t("explorer.rename")}
-                <span className="menu-kbd">
-                  <Kbd spec="F2" />
-                </span>
-              </CM.Item>
+              {!entry.protected && (
+                <CM.Item className="menu-item" onSelect={() => store.setInline({ mode: "rename", path: entry.path })}>
+                  <Pencil size={14} /> {t("explorer.rename")}
+                  <span className="menu-kbd">
+                    <Kbd spec="F2" />
+                  </span>
+                </CM.Item>
+              )}
               <CM.Item className="menu-item menu-danger" onSelect={() => void remove(entry)}>
                 <Trash size={14} /> {t("explorer.delete")}
                 <span className="menu-kbd">
@@ -340,11 +343,13 @@ export function Explorer() {
           key={`r-${entry.path}`}
           initial={entry.name}
           depth={depth}
-          icon={entry.kind === "directory" ? <FolderIcon open={false} /> : <FileIcon name={entry.name} />}
+          icon={
+            entry.kind === "directory" ? <FolderIcon name={entry.name} open={false} /> : <FileIcon name={entry.name} />
+          }
           onCancel={() => store.setInline(undefined)}
           onSubmit={(name) => {
             store.setInline(undefined);
-            if (!NAME_RE.test(name)) {
+            if (!NAME_RE.test(name) || name === "." || name === "..") {
               toast.error(t("explorer.invalidName"));
               return;
             }
@@ -413,10 +418,14 @@ export function Explorer() {
             <span className={cx("tree-chevron", open && "is-open")}>
               {isDir && <ChevronRight size={13} aria-hidden />}
             </span>
-            {isDir ? <FolderIcon open={open} /> : <FileIcon name={entry.name} isProtected={entry.protected} />}
+            {isDir ? (
+              <FolderIcon name={entry.name} open={open} />
+            ) : (
+              <FileIcon name={entry.name} isProtected={entry.protected} />
+            )}
             <span className="tree-label">{entry.name}</span>
             {entry.protected && (
-              <Lock size={11} className="ml-auto text-warning shrink-0" aria-label={t("explorer.protected")} />
+              <Lock size={11} className="ml-auto text-fg-subtle shrink-0" aria-label={t("explorer.protected")} />
             )}
           </div>
         </CM.Trigger>
@@ -426,7 +435,7 @@ export function Explorer() {
   };
 
   return (
-    <div className="sidebar-view" aria-label={t("view.explorer")}>
+    <section className="sidebar-view" aria-label={t("view.explorer")}>
       <SectionTitle
         actions={
           <>
@@ -493,7 +502,7 @@ export function Explorer() {
           >
             {rows.map(renderRow)}
             {children[""]?.data?.length === 0 && !inline && (
-              <p className="px-4 py-3 text-[12.5px] text-fg-subtle">{t("explorer.empty")}</p>
+              <p className="px-4 py-3 text-[13px] text-fg-subtle">{t("explorer.empty")}</p>
             )}
             {/* Clic dans le vide : plus de sélection (les créations vont alors à la racine, comme dans VS Code). */}
             <div className="min-h-10 flex-1" onClick={() => store.select(undefined)} aria-hidden />
@@ -501,6 +510,6 @@ export function Explorer() {
         </CM.Trigger>
         {menuFor(undefined)}
       </CM.Root>
-    </div>
+    </section>
   );
 }

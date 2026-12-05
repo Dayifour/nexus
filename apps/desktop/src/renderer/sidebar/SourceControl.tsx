@@ -9,7 +9,6 @@ import { FileIcon } from "../lib/file-icons.tsx";
 import { usePrDialog } from "../overlays/CreatePrDialog.tsx";
 import { useGitStore } from "../stores/git.ts";
 import type { PushNowResult } from "../types.ts";
-import { confirmAction } from "../ui/dialog.tsx";
 import { Button, EmptyState, ErrorNotice, IconButton, Kbd, SectionTitle, Skeleton, cx } from "../ui/primitives.tsx";
 import { openDiff, openFile } from "../workbench/dock.ts";
 
@@ -31,7 +30,8 @@ export function SourceControl() {
   const t = useT();
   const status = useGitStore((s) => s.status);
   const { refresh, commit, pushNow } = useGitStore.getState();
-  const [message, setMessage] = useState("");
+  const message = useGitStore((s) => s.commitDraft);
+  const setMessage = useGitStore((s) => s.setCommitDraft);
   const [busy, setBusy] = useState<"commit" | "push">();
   const [pushResult, setPushResult] = useState<PushNowResult>();
 
@@ -56,19 +56,14 @@ export function SourceControl() {
   const doPush = async () => {
     const branch = data?.branch;
     if (!branch) return;
-    const ok = await confirmAction({
-      title: t("git.pushTitle"),
-      body: t("git.pushBody", { branch, remote: "origin" }),
-      confirmLabel: t("git.push"),
-      cancelLabel: t("common.cancel"),
-    });
-    if (!ok) return;
+    // La confirmation est une boîte native du processus principal (plan exact de l'envoi).
     setBusy("push");
     setPushResult(undefined);
     try {
-      const r = await pushNow(branch, "origin");
+      const r = await pushNow(branch, data?.remote ?? "origin");
+      if (r.cancelled) return;
       setPushResult(r);
-      if (r.ok) toast.success(t("git.pushed", { branch: r.remoteBranch ?? `origin/${branch}` }));
+      if (r.ok) toast.success(t("git.pushed", { branch: r.remoteBranch ?? `${data?.remote ?? "origin"}/${branch}` }));
     } catch (e) {
       toast.error(errorText(e));
     } finally {
@@ -77,7 +72,7 @@ export function SourceControl() {
   };
 
   return (
-    <div className="sidebar-view" aria-label={t("view.scm")}>
+    <section className="sidebar-view" aria-label={t("view.scm")}>
       <SectionTitle
         actions={
           <IconButton size="sm" label={t("common.refresh")} onClick={() => void refresh()}>
@@ -174,7 +169,7 @@ export function SourceControl() {
             {t("git.changes")} <span className="count-pill">{files.length}</span>
           </div>
           <div className="scroll-area flex-1" role="list">
-            {files.length === 0 && <p className="px-4 text-[12.5px] text-fg-subtle">{t("git.clean")}</p>}
+            {files.length === 0 && <p className="px-4 text-[13px] text-fg-subtle">{t("git.clean")}</p>}
             {files.map((f) => {
               const info = statusInfo(f.status);
               const name = f.path.split("/").pop() ?? f.path;
@@ -185,9 +180,8 @@ export function SourceControl() {
                     type="button"
                     className="flex items-center gap-2 min-w-0 flex-1 text-left"
                     onClick={() =>
-                      info.letter === "D" || info.letter === "U"
-                        ? openFile(f.path, { preview: true })
-                        : openDiff(f.path)
+                      // Non suivi : rien à comparer, le fichier s'ouvre. Supprimé : le diff montre ce qui a disparu.
+                      info.letter === "U" ? openFile(f.path, { preview: true }) : openDiff(f.path)
                     }
                     title={`${f.path} — ${t(info.key)}`}
                   >
@@ -204,6 +198,6 @@ export function SourceControl() {
           </div>
         </>
       )}
-    </div>
+    </section>
   );
 }
