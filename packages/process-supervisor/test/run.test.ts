@@ -218,3 +218,23 @@ test("résolution PATH : entrées relatives ignorées, exécutable modifiable pa
   assert.equal(resolveExecutable("../etc/passwd", good), null);
   assert.equal(resolveExecutable("absent", good), null);
 });
+
+ns("flux brut : caractère multioctet et secret coupés entre deux écritures restent intacts / masqués", async (t) => {
+  const known = "fixture-secret-0123456789";
+  const chunks: string[] = [];
+  // « é » = 0xC3 0xA9 : premier octet dans une écriture, second dans la suivante ; le secret aussi coupé en deux.
+  const script = [
+    "const w=(b)=>new Promise(r=>process.stdout.write(b,r));",
+    "(async()=>{",
+    `await w(Buffer.from([0x63,0x61,0x66,0xc3]));await new Promise(r=>setTimeout(r,60));`,
+    `await w(Buffer.concat([Buffer.from([0xa9]),Buffer.from(' k=${known.slice(0, 10)}')]));`,
+    "await new Promise(r=>setTimeout(r,60));",
+    `await w(Buffer.from('${known.slice(10)} fin'));`,
+    "})()",
+  ].join("");
+  await run({ args: ["-e", script], cwd: tmp(t), redact: [known], onChunk: (c) => chunks.push(c) });
+  const all = chunks.join("");
+  assert.equal(all, "café k=[REDACTED] fin");
+  assert.ok(!all.includes("�"));
+  assert.ok(!chunks.some((c) => c.includes(known.slice(0, 10))), "aucun fragment du secret transmis");
+});
