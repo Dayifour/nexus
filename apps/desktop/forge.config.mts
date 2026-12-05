@@ -63,7 +63,14 @@ const config: ForgeConfig = {
   // Nom d'exécutable explicite : le nom npm « @nexus/desktop » n'est pas un nom de binaire/paquet Debian valide.
   // node-pty lance des binaires auxiliaires (spawn-helper sur macOS/Linux, conpty/winpty-agent sous Windows) : ils
   // doivent exister sur le disque, donc hors de l'archive asar (le plugin AutoUnpackNatives y ajoute les *.node).
-  packagerConfig: { asar: { unpack: "**/node_modules/node-pty/**" }, executableName: "nexus-ai" },
+  // Icône : assets/icon.{png,ico,icns}, générées depuis assets/icon.svg par scripts/render-icon.mjs.
+  packagerConfig: {
+    asar: { unpack: "**/node_modules/node-pty/**" },
+    executableName: "nexus-ai",
+    icon: "assets/icon",
+    // Icône de la fenêtre sous Linux (lue par le processus principal dans resources/).
+    extraResource: ["assets/icon.png"],
+  },
   rebuildConfig: {},
   hooks: {
     // Le plugin Vite n'embarque pas node_modules : on copie uniquement les modules chargés à l'exécution.
@@ -82,7 +89,12 @@ const config: ForgeConfig = {
   makers: [
     // Squirrel dérive l'identifiant NuGet du nom npm « @nexus/desktop » : « @ » et « / » y sont invalides et font
     // échouer l'installeur Windows. Identifiant et auteurs explicites.
-    new MakerSquirrel({ name: "nexus_ai", authors: "Dayifour", description: "Atelier local pour agents de code" }),
+    new MakerSquirrel({
+      name: "nexus_ai",
+      authors: "Dayifour",
+      description: "Atelier local pour agents de code",
+      setupIcon: "assets/icon.ico",
+    }),
     new MakerZIP({}, ["darwin", "linux", "win32"]),
     new MakerDeb({
       options: {
@@ -94,6 +106,7 @@ const config: ForgeConfig = {
         // À compléter par le propriétaire avant toute publication.
         maintainer: "Dayifour <dayifour@users.noreply.github.com>",
         homepage: "https://github.com/Dayifour/nexus",
+        icon: "assets/icon.png",
       },
     }),
     // .rpm seulement si `rpmbuild` est présent (installé par le workflow de publication ; absent en local).
@@ -107,6 +120,7 @@ const config: ForgeConfig = {
               homepage: "https://github.com/Dayifour/nexus",
               license: "Apache-2.0",
               categories: ["Development"],
+              icon: "assets/icon.png",
             },
           }),
         ]

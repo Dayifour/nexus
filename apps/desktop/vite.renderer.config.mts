@@ -1,3 +1,5 @@
+import { createRequire } from "node:module";
+import path from "node:path";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
@@ -36,7 +38,14 @@ function devConnectSources(): Plugin {
   };
 }
 
+/** Dossier des SVG de material-icon-theme (MIT), résolu depuis node_modules pour `import.meta.glob`. */
+const materialIcons = path.join(
+  path.dirname(createRequire(import.meta.url).resolve("material-icon-theme/package.json")),
+  "icons",
+);
+
 export default defineConfig({
+  resolve: { alias: { "@material-icons": materialIcons } },
   // Tailwind 4 : feuille de style générée au build (aucun style ni script injecté à l'exécution).
   plugins: [react(), tailwindcss(), stripInlineReactPreamble(), devConnectSources()],
   worker: {

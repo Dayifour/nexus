@@ -169,7 +169,9 @@ export function ErrorNotice({ error, compact }: { error?: NexusError; compact?: 
       {unavailable ? <PlugZap size={15} aria-hidden /> : <CircleAlert size={15} aria-hidden />}
       <div className="min-w-0">
         {/* Message du main déjà traduit (langue des réglages) affiché tel quel ; sinon libellé localisé du code. */}
-        <p className="notice-title">{showMessage ? error.message.slice(0, 400) : t(known)}</p>
+        <p className="notice-title">
+          {showMessage ? error.message.slice(0, 400) : t(known) === known ? t("err.internal_error") : t(known)}
+        </p>
       </div>
     </div>
   );

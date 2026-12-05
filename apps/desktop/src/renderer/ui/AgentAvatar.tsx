@@ -1,10 +1,21 @@
-// Identité visuelle des agents (Orchestre, sessions) : nom lisible, spécialité, couleur par fournisseur (jetons CSS
-// --agent-*), avatar à initiales avec halo d'activité.
-import { Crown, User } from "lucide-react";
+// Identité visuelle des agents (Orchestre, sessions) : nom lisible, spécialité, tuile neutre à monogramme avec halo
+// d'activité. Aucune couleur par fournisseur : le nom identifie l'agent.
+import { Network, User } from "lucide-react";
+import { AGENT_CATALOG } from "../../shared/agent-catalog.ts";
 import type { TKey } from "../i18n/index.ts";
 import { cx } from "./primitives.tsx";
 
-export type AgentFamily = "claude" | "codex" | "gemini" | "qwen" | "opencode" | "hermes" | "lead" | "user" | "other";
+export type AgentFamily =
+  | "claude"
+  | "codex"
+  | "gemini"
+  | "qwen"
+  | "opencode"
+  | "hermes"
+  | "deepseek"
+  | "lead"
+  | "user"
+  | "other";
 
 const NAMES: Record<string, string> = {
   "claude-cli": "Claude Code",
@@ -13,6 +24,7 @@ const NAMES: Record<string, string> = {
   "qwen-cli": "Qwen Code",
   "opencode-cli": "OpenCode",
   "hermes-cli": "Hermes",
+  "deepseek-api": "DeepSeek",
 };
 
 /** Spécialité affichée dans le dialogue « Nouvel orchestre » (clé i18n). */
@@ -27,16 +39,9 @@ export const SPECIALTY: Record<string, TKey> = {
 
 export const agentName = (connectorId: string) => NAMES[connectorId] ?? connectorId;
 
-/** Commande à lancer une fois dans un terminal pour connecter l'agent (connexion du fournisseur). */
-const LOGIN: Record<string, string> = {
-  "claude-cli": "claude",
-  "codex-cli": "codex",
-  "gemini-cli": "gemini",
-  "qwen-cli": "qwen",
-  "opencode-cli": "opencode",
-  "hermes-cli": "hermes",
-};
-export const agentLoginCommand = (connectorId: string) => LOGIN[connectorId] ?? connectorId.replace(/-cli$/, "");
+/** Commande à lancer une fois dans un terminal pour connecter l'agent (source unique : le catalogue des agents). */
+export const agentLoginCommand = (connectorId: string) =>
+  AGENT_CATALOG.find((a) => a.connectorId === connectorId)?.login ?? connectorId.replace(/-cli$/, "");
 
 /** Famille d'un agent à partir de son identifiant de connecteur ou d'un rôle affiché (« Codex CLI », « Vous »…). */
 export function familyOf(idOrRole: string | undefined, lead = false): AgentFamily {
@@ -45,7 +50,8 @@ export function familyOf(idOrRole: string | undefined, lead = false): AgentFamil
   if (!s) return "other";
   if (/chef|lead|orchestr|conductor/.test(s)) return "lead";
   if (s === "vous" || s === "you" || s === "user") return "user";
-  for (const f of ["claude", "codex", "gemini", "qwen", "opencode", "hermes"] as const) if (s.includes(f)) return f;
+  for (const f of ["claude", "codex", "gemini", "qwen", "opencode", "hermes", "deepseek"] as const)
+    if (s.includes(f)) return f;
   return "other";
 }
 
@@ -57,6 +63,7 @@ const MONOGRAM: Partial<Record<AgentFamily, string>> = {
   qwen: "Qw",
   opencode: "Oc",
   hermes: "He",
+  deepseek: "Ds",
 };
 
 function initials(label: string): string {
@@ -79,7 +86,7 @@ export function AgentAvatar({
   label: string;
   family: AgentFamily;
   size?: number;
-  /** Chef d'orchestre : couronne en badge. */
+  /** Chef d'orchestre : pastille en badge. */
   lead?: boolean;
   /** Halo : travaille (animé), en attente, erreur. */
   state?: "working" | "waiting" | "error" | "done";
@@ -93,7 +100,7 @@ export function AgentAvatar({
       aria-hidden
     >
       {family === "lead" ? (
-        <Crown size={Math.round(size * 0.5)} />
+        <Network size={Math.round(size * 0.5)} />
       ) : family === "user" ? (
         <User size={Math.round(size * 0.5)} />
       ) : (
@@ -101,7 +108,7 @@ export function AgentAvatar({
       )}
       {lead && family !== "lead" && (
         <span className="agent-crown">
-          <Crown size={Math.max(8, Math.round(size * 0.32))} />
+          <Network size={Math.max(8, Math.round(size * 0.32))} />
         </span>
       )}
     </span>
