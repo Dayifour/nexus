@@ -128,6 +128,24 @@ test("sonde : CLI absente, présente avec version, format inconnu, code non nul,
   assert.deepEqual([unknown.installed, unknown.version, unknown.reason], [true, undefined, "unknown_version_format"]);
 });
 
+test("sonde : connexion par clé (oui), par fichier indice (inconnu), rien (non)", async (t) => {
+  const dir = binDir(t, { fakecli: "fake-plain.mjs" });
+  const pathEnv = `${join(dir, "bin")}:${NODE_DIR}:/usr/bin:/bin`;
+  const home = mkdtempSync(join(tmpdir(), "nexus-home-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const s: CliSignature = {
+    ...sig("gemini-cli", "fakecli"),
+    authPresence: { files: [], hintFiles: [".gemini/oauth_creds.json"], env: ["GEMINI_API_KEY"] },
+  };
+  assert.equal((await probeCli(s, { pathEnv, home, env: {} })).authenticated, false);
+  mkdirSync(join(home, ".gemini"));
+  writeFileSync(join(home, ".gemini", "oauth_creds.json"), "{}");
+  const hinted = await probeCli(s, { pathEnv, home, env: {} });
+  assert.equal(hinted.authenticated, undefined, "jeton OAuth seul : état inconnu, non bloquant");
+  assert.equal(hinted.reason, "auth_not_checked");
+  assert.equal((await probeCli(s, { pathEnv, home, env: { GEMINI_API_KEY: "fake" } })).authenticated, true);
+});
+
 test("inventaire : toutes les signatures sondées sans exception, triées, résultats conformes au contrat", async (t) => {
   const dir = binDir(t, { claude: "fake-claude.mjs" });
   // PATH isolé : seulement la fausse CLI et node (les vraies CLI installées sur la machine ne doivent pas compter).
@@ -474,6 +492,19 @@ test("bus de l'équipe : Claude, Gemini, Qwen, OpenCode et Codex le reçoivent s
     assert.throws(() => readFileSync(file), "fichier temporaire supprimé");
   }
   assert.equal(mcpConfigFor("hermes-cli", s), undefined, "Hermes : voir hermesScope");
+  // Réglages système existants (administrateur) repris : seuls les serveurs de l'équipe sont ajoutés.
+  const sysDir = mkdtempSync(join(tmpdir(), "nexus-sys-"));
+  const sysFile = join(sysDir, "settings.json");
+  writeFileSync(
+    sysFile,
+    JSON.stringify({ security: { auth: { selectedType: "fixture" } }, mcpServers: { admin: {} } }),
+  );
+  const merged = mcpConfigFor("gemini-cli", s, undefined, { GEMINI_CLI_SYSTEM_SETTINGS_PATH: sysFile })!;
+  const mcfg = JSON.parse(readFileSync(merged.env.GEMINI_CLI_SYSTEM_SETTINGS_PATH!, "utf8"));
+  assert.equal(mcfg.security.auth.selectedType, "fixture");
+  assert.deepEqual(Object.keys(mcfg.mcpServers).sort(), ["admin", "nexus"]);
+  merged.cleanup();
+  rmSync(sysDir, { recursive: true, force: true });
   assert.equal(stripAnsi("\x1b[0m> build\x1b[32m ok\x1b[0m"), "> build ok");
 });
 
@@ -700,5 +731,23 @@ test("Codex : le jeton du bus passe par l'environnement du processus, jamais par
     assert.equal(r.env.NEXUS_BUS_TOKEN, "t0k");
     assert.equal(r.env.HOME, dir, "CODEX_HOME de l'utilisateur inchangé : sa connexion reste chargée");
     assert.ok(r.args.includes('mcp_servers.nexus.env_vars=["NEXUS_BUS_TOKEN"]'));
+  }
+  // `codex exec resume` refuse `--sandbox` (codex-cli 0.162.1) : à la reprise, la sandbox passe par `-c sandbox_mode`.
+  const [start, resume] = seen;
+  assert.ok(start!.args.includes("--sandbox"));
+  assert.ok(!resume!.args.includes("--sandbox"), "jamais --sandbox après `exec resume`");
+  assert.ok(resume!.args.includes('sandbox_mode="read-only"'));
+  assert.ok(resume!.args.includes('approval_policy="never"'));
+});
+
+test("Codex : options de sandbox sous forme de configuration pour chaque mode", async () => {
+  const { codexSandboxArgs } = await import("../src/cli/codex.ts");
+  for (const mode of ["read-only", "autonomous", "manual", "notify"] as const) {
+    const args = codexSandboxArgs(mode, { asConfig: true });
+    assert.ok(!args.includes("--sandbox"), mode);
+    assert.ok(
+      args.some((a) => a.startsWith("sandbox_mode=")),
+      mode,
+    );
   }
 });

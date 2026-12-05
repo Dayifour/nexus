@@ -7,6 +7,9 @@ import { resolveExecutable, runProcess, type RunOptions, type RunResult } from "
 import type { CliSignature } from "./signatures.ts";
 
 /** `ctx.taskId` : tâche Nexus du lancement (le runner applique le mode de CETTE tâche, pas celui du dossier). */
+/** Variables désignant le dossier de configuration (et donc la connexion) d'un CLI. */
+const CONFIG_DIR_VARS = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "HERMES_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"] as const;
+
 export type Runner = (opts: RunOptions, ctx?: { taskId?: string }) => Promise<RunResult>;
 
 export type ProbeContext = {
@@ -17,7 +20,8 @@ export type ProbeContext = {
   cwd?: string;
   /** HOME de l'utilisateur, transmis aux seules commandes d'état de connexion documentées. */
   home?: string;
-  /** Environnement de l'utilisateur (présence de clés API seulement ; valeurs jamais lues ni conservées). */
+  /** Environnement de l'utilisateur : présence de clés API (valeurs jamais lues ni conservées) et dossiers de
+   * configuration des CLI, transmis tels quels à leur commande d'état de connexion. */
   env?: Record<string, string | undefined>;
 };
 
@@ -73,7 +77,15 @@ export async function probeCli(sig: CliSignature, ctx: ProbeContext): Promise<Pr
         args: sig.authStatus.args,
         cwd: ctx.cwd ?? "/",
         // Le CLI a besoin de son HOME pour retrouver sa propre session ; Nexus ne lit rien lui-même.
-        env: { PATH: ctx.pathEnv, LANG: "C.UTF-8", NO_COLOR: "1", ...(ctx.home && { HOME: ctx.home }) },
+        // Dossier de configuration choisi par l'utilisateur (CLAUDE_CONFIG_DIR, CODEX_HOME…) : sinon la connexion,
+        // rangée ailleurs, serait déclarée absente.
+        env: {
+          PATH: ctx.pathEnv,
+          LANG: "C.UTF-8",
+          NO_COLOR: "1",
+          ...(ctx.home && { HOME: ctx.home }),
+          ...Object.fromEntries(CONFIG_DIR_VARS.flatMap((n) => (ctx.env?.[n] ? [[n, ctx.env[n]]] : []))),
+        },
         timeoutMs: sig.probeTimeoutMs,
         killGraceMs: 500,
         maxOutputBytes: 64 * 1024,
@@ -89,9 +101,11 @@ export async function probeCli(sig: CliSignature, ctx: ProbeContext): Promise<Pr
   }
   if (sig.authPresence && authenticated === undefined && ctx.home) {
     const home = ctx.home;
-    authenticated =
-      sig.authPresence.files.some((f) => existsSync(join(home, f))) ||
-      sig.authPresence.env.some((v) => Boolean(ctx.env?.[v]));
+    const has = (files: readonly string[] | undefined) => (files ?? []).some((f) => existsSync(join(home, f)));
+    if (has(sig.authPresence.files) || sig.authPresence.env.some((v) => Boolean(ctx.env?.[v]))) authenticated = true;
+    // Indice faible (fichier de session dont la validité n'est plus garantie) : état inconnu, jamais bloquant.
+    else if (has(sig.authPresence.hintFiles)) authenticated = undefined;
+    else authenticated = false;
   }
   return {
     ...base,

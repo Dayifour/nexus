@@ -260,7 +260,8 @@ export class RunService {
         prompt,
         contextRefs: [],
         permissionsPolicyId: mode,
-        timeoutMs: this.#env.defaultTimeoutMs ?? 30 * 60_000,
+        // Limite totale large : un agent bloqué est arrêté plus tôt par son inactivité (aucune sortie pendant 30 min).
+        timeoutMs: this.#env.defaultTimeoutMs ?? 4 * 60 * 60_000,
       };
       const mcp = this.#env.mcpFor?.(taskId, agent.connectorId);
       if (mcp?.length) req.mcpServers = mcp;
