@@ -10,6 +10,7 @@ import {
   GoogleAiStudioConnector,
   OpenAiApiConnector,
   OpenRouterApiConnector,
+  DeepSeekApiConnector,
   type ApiConnectorOptions,
   type FetchLike,
 } from "../src/index.ts";
@@ -87,6 +88,16 @@ const PROVIDERS: ProviderCase[] = [
     expectedPath: "/api/v1/chat/completions",
     checkAuth: (r) => assert.equal(r.headers.authorization, `Bearer ${KEY}`),
     responseId: "gen-fx2",
+  },
+  {
+    name: "DeepSeek",
+    Ctor: DeepSeekApiConnector,
+    fixture: "deepseek.sse",
+    basePath: "",
+    model: "deepseek-fixture",
+    expectedPath: "/chat/completions",
+    checkAuth: (r) => assert.equal(r.headers.authorization, `Bearer ${KEY}`),
+    responseId: "ds-fx5",
   },
 ];
 

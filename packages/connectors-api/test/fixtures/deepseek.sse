@@ -1,0 +1,17 @@
+: Fixture construite d'après la documentation publique DeepSeek (API compatible OpenAI, mode « thinking »).
+: NON vérifiée contre l'API réelle. Le raisonnement (`reasoning_content`) ne doit jamais apparaître dans la sortie.
+
+: keep-alive
+
+data: {"id":"ds-fx5","object":"chat.completion.chunk","created":1700000000,"model":"deepseek-fixture","choices":[{"index":0,"delta":{"role":"assistant","content":null,"reasoning_content":"Je réfléchis en secret"},"finish_reason":null}]}
+
+data: {"id":"ds-fx5","object":"chat.completion.chunk","created":1700000000,"model":"deepseek-fixture","choices":[{"index":0,"delta":{"content":"Bonjour"},"finish_reason":null}]}
+
+: keep-alive
+
+data: {"id":"ds-fx5","object":"chat.completion.chunk","created":1700000000,"model":"deepseek-fixture","choices":[{"index":0,"delta":{"content":", monde é✓"},"finish_reason":"stop"}]}
+
+data: {"id":"ds-fx5","object":"chat.completion.chunk","created":1700000000,"model":"deepseek-fixture","choices":[],"usage":{"prompt_tokens":12,"completion_tokens":5,"total_tokens":17}}
+
+data: [DONE]
+

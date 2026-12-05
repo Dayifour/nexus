@@ -23,7 +23,7 @@ test("SSE : lignes data multiples jointes par \\n, espace initial unique retiré
 });
 
 test("SSE : découpage caractère par caractère identique au flux entier (LF, CRLF, CR)", () => {
-  for (const name of ["openai.sse", "anthropic.sse", "google.sse", "openrouter.sse"]) {
+  for (const name of ["openai.sse", "anthropic.sse", "google.sse", "openrouter.sse", "deepseek.sse"]) {
     const body = fixture(name);
     const whole = parseAll([body]);
     assert.ok(whole.length >= 2, name);
