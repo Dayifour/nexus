@@ -1,32 +1,11 @@
 // Durcissement Electron (cahier maître §7, T-003). Le renderer est non fiable.
 import { app, session, shell, type WebContents } from "electron";
 import { isCatalogDocsUrl } from "../shared/agent-catalog.ts";
+import { isTrustedAppUrl } from "./trusted-url.ts";
 
-/** Origines autorisées pour le contenu de l'application : serveur Vite en dev, fichiers empaquetés sinon. */
-export function isTrustedAppUrl(url: string, devServerUrl: string | undefined, rendererDir: string): boolean {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return false;
-  }
-  if (devServerUrl) {
-    const dev = new URL(devServerUrl);
-    if (parsed.origin === dev.origin) return true;
-  }
-  if (parsed.protocol === "file:") {
-    const path = decodeURIComponent(parsed.pathname);
-    return path === rendererDir || path.startsWith(rendererDir.endsWith("/") ? rendererDir : `${rendererDir}/`);
-  }
-  return false;
-}
+export { isTrustedAppUrl } from "./trusted-url.ts";
 
-export function hardenApp(options: {
-  devServerUrl: string | undefined;
-  rendererDir: string;
-  /** Dictée (T-020) : vrai uniquement pendant la courte fenêtre ouverte par un clic explicite sur le micro. */
-  canGrantMicrophone?: () => boolean;
-}): void {
+export function hardenApp(options: { devServerUrl: string | undefined; rendererDir: string }): void {
   // Sandbox Chromium pour tous les renderers, avant toute création de fenêtre.
   app.enableSandbox();
 
@@ -48,18 +27,9 @@ export function hardenApp(options: {
 
   void app.whenReady().then(() => {
     const ses = session.defaultSession;
-    // Refus par défaut de toute permission (caméra, notifications, géolocalisation…). Seule exception : le micro
-    // (audio seul, jamais la vidéo) pendant la fenêtre armée par un clic de dictée, depuis le contenu de l'application.
-    const micAllowed = (permission: string, mediaTypes: readonly string[] | undefined, origin: string) =>
-      permission === "media" &&
-      (mediaTypes ?? []).length > 0 &&
-      (mediaTypes ?? []).every((m) => m === "audio") &&
-      isTrustedAppUrl(origin, options.devServerUrl, options.rendererDir) &&
-      options.canGrantMicrophone?.() === true;
-    ses.setPermissionRequestHandler((_wc, permission, callback, details) => {
-      const d = details as { mediaTypes?: string[]; requestingUrl?: string };
-      callback(micAllowed(permission, d.mediaTypes, d.requestingUrl ?? ""));
-    });
+    // Refus de toute permission (micro, caméra, notifications web, géolocalisation…) : l'interface n'en a besoin
+    // d'aucune (les notifications système passent par le processus principal).
+    ses.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     ses.setPermissionCheckHandler(() => false);
     ses.setDevicePermissionHandler(() => false);
   });
