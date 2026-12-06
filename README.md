@@ -47,15 +47,16 @@ launches them, **isolates** them (worktree copy, optional sandbox), **orchestrat
     <td align="center"><b>IDE workspace</b> — explorer, Monaco editor, real terminals, Git</td>
   </tr>
   <tr>
+    <td width="50%"><img src="docs/screenshots/welcome.jpg" alt="Welcome screen: open a folder, launch an Orchestra, and the agent CLIs detected on this machine with their version and sign-in state"></td>
     <td width="50%"><img src="docs/screenshots/agent-detection.jpg" alt="Settings page listing detected agent CLIs with installed status, version and authentication state"></td>
-    <td width="50%" valign="middle">
-      <b>Agent detection</b> — Nexus finds the CLIs installed on your machine, their version and whether they are
-      signed in. No API key to paste: each agent keeps its own login and subscription.
-      <br><br>
-      <sub>Screenshots show the French UI; English is available and follows your OS language.</sub>
-    </td>
+  </tr>
+  <tr>
+    <td align="center"><b>Welcome</b> — open a project or start an Orchestra; detected agents at a glance</td>
+    <td align="center"><b>Agent detection</b> — installed CLIs, version and sign-in state; no API key to paste</td>
   </tr>
 </table>
+
+<sub>Screenshots show the French UI; English is available and follows your OS language.</sub>
 
 ## Download
 
