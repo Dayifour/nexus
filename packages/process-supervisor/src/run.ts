@@ -14,6 +14,7 @@
 //   Un descendant dont le parent est déjà terminé n'est plus rattaché à l'arbre (limite connue ; un Job Object
 //   avec KILL_ON_JOB_CLOSE demanderait du code natif).
 import { spawn } from "node:child_process";
+import { StringDecoder } from "node:string_decoder";
 import { accessSync, constants } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
 import { createLineSplitter } from "./lines.ts";
@@ -133,6 +134,25 @@ const executable = (file: string): string | null => {
  * AppArmor) ; `parentDeath` indique si la mort de Nexus tue aussi les agents (setpriv disponible).
  * Ailleurs, la frontière de la plateforme (groupe ou arbre de processus) est toujours utilisable.
  */
+/**
+ * Commande placée dans la frontière de processus Linux (PID namespace dédié + mort avec le parent), pour un programme
+ * lancé hors de `runProcess` (ex. TUI d'agent dans un PTY). Fermer le terminal tue ainsi tout ce que l'agent a lancé,
+ * même détaché (setsid, nohup). Ailleurs, ou sans unshare, la commande est rendue inchangée.
+ */
+export function wrapInKillBoundary(
+  file: string,
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): { file: string; args: string[] } {
+  if (platform !== "linux") return { file, args: [...args] };
+  const unshare = findTool("unshare");
+  if (!unshare) return { file, args: [...args] };
+  const inner = [unshare, ...PIDNS_PREFIX, file, ...args];
+  const setpriv = findTool("setpriv");
+  const full = setpriv ? [setpriv, ...PDEATHSIG_PREFIX, ...inner] : inner;
+  return { file: full[0]!, args: full.slice(1) };
+}
+
 export async function probeKillBoundary(): Promise<{
   usable: boolean;
   reason?: string;
@@ -210,7 +230,8 @@ export async function runProcess(opts: RunOptions): Promise<RunResult> {
   }
   const windows = killBoundary === "process-tree";
 
-  const scrub = (s: string) => redactKnownTokenPatterns(createRedactor(opts.redact ?? [])(s));
+  const redactKnown = createRedactor(opts.redact ?? []);
+  const scrub = (s: string) => redactKnownTokenPatterns(redactKnown(s));
   const started = Date.now();
   let timedOut = false;
   let cancelled = false;
@@ -271,6 +292,21 @@ export async function runProcess(opts: RunOptions): Promise<RunResult> {
       : null;
     // stdout/stderr sont toujours des pipes (stdio ci-dessus) : jamais null.
     const stream = child[channel]!;
+    // Décodage en flux : un caractère multioctet coupé entre deux morceaux n'est jamais remplacé par U+FFFD.
+    // Les derniers caractères sont retenus le temps du morceau suivant, pour qu'un secret connu coupé en deux
+    // soit tout de même masqué.
+    const decoder = new StringDecoder("utf8");
+    const holdback = Math.max(0, ...(opts.redact ?? []).map((x) => x.length)) - 1;
+    let carry = "";
+    const emit = (text: string, final: boolean) => {
+      if (!opts.onChunk) return;
+      // Secrets complets masqués d'abord ; seule la fin (où un secret peut être encore incomplet) est retenue.
+      const all = redactKnown(carry + text);
+      const cut = final || holdback <= 0 ? all.length : Math.max(0, all.length - holdback);
+      carry = all.slice(cut);
+      if (cut > 0) opts.onChunk(redactKnownTokenPatterns(all.slice(0, cut)), channel);
+    };
+    stream.on("end", () => emit(decoder.end(), true));
     stream.on("data", (chunk: Buffer) => {
       outputBytes += chunk.length;
       if (outputBytes > maxOutputBytes) {
@@ -280,7 +316,7 @@ export async function runProcess(opts: RunOptions): Promise<RunResult> {
         }
         return;
       }
-      opts.onChunk?.(scrub(chunk.toString("utf8")), channel);
+      emit(decoder.write(chunk), false);
       splitter?.write(chunk);
     });
     stream.on("end", () => splitter?.end());

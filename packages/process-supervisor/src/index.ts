@@ -6,6 +6,7 @@ export {
   isAlive,
   probeKillBoundary,
   runProcess,
+  wrapInKillBoundary,
   type Channel,
   type KillBoundary,
   type RunOptions,

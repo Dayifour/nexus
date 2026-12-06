@@ -54,8 +54,12 @@ export async function resumeSessionTerminal(s: SessionSummary): Promise<void> {
 }
 
 /** Supprime une session (confirmation ; refusée tant qu'elle est en cours, avec un message clair). */
+/** Une session ne se supprime qu'arrêtée (aucun agent ni terminal vivant). */
+export const canDeleteSession = (s: SessionSummary): boolean =>
+  !BUSY.has(s.status) && s.status !== "waiting_input" && !s.terminalId;
+
 export async function deleteSession(s: SessionSummary): Promise<boolean> {
-  if (BUSY.has(s.status) || s.status === "waiting_input" || s.terminalId) {
+  if (!canDeleteSession(s)) {
     toast.error(tNow("session.deleteRunning"));
     return false;
   }

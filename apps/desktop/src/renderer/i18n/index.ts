@@ -1,9 +1,10 @@
 // Libellés FR/EN. Le français fait référence ; l'anglais doit définir exactement les mêmes clés (vérifié par le
-// typage : `en` est de type `Record<TKey, string>`). Interpolation simple `{nom}`.
+// typage : `en` est de type `Record<TKey, string>`). Interpolation `{nom}` et pluriel `{nom|singulier|pluriel}` (voir interpolate.ts).
 import { useCallback } from "react";
 import { useAppStore, type Lang } from "../stores/app.ts";
 import { en } from "./en.ts";
 import { fr } from "./fr.ts";
+import { interpolate } from "./interpolate.ts";
 
 export type { Lang };
 export type TKey = keyof typeof fr;
@@ -12,9 +13,7 @@ export type TFn = (key: TKey, vars?: Record<string, string | number>) => string;
 const dictionaries: Record<Lang, Record<TKey, string>> = { fr, en };
 
 export function translate(lang: Lang, key: TKey, vars?: Record<string, string | number>): string {
-  let text: string = dictionaries[lang][key] ?? fr[key] ?? key;
-  if (vars) for (const [k, v] of Object.entries(vars)) text = text.replaceAll(`{${k}}`, String(v));
-  return text;
+  return interpolate(lang, dictionaries[lang][key] ?? fr[key] ?? key, vars);
 }
 
 export function useT(): TFn {

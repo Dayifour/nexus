@@ -5,3 +5,5 @@ export { SettingsStore, DEFAULT_SETTINGS } from "./settings.ts";
 export { TerminalManager } from "./terminals.ts";
 export { ProjectWatcher } from "./watch.ts";
 export { ProjectWorkspace, fuzzyScore } from "./files.ts";
+export { localizeMessage } from "./messages.ts";
+export { loginShellPath, mergePath } from "./shell-path.ts";

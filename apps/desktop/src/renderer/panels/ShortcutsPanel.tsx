@@ -56,10 +56,10 @@ export function ShortcutsTable() {
           onChange={(e) => setQuery(e.target.value)}
         />
       </label>
-      {groups.length === 0 && <p className="text-[12.5px] text-fg-subtle">{t("keys.none")}</p>}
+      {groups.length === 0 && <p className="text-[13px] text-fg-subtle">{t("keys.none")}</p>}
       {groups.map(([cat, cmds]) => (
         <section key={cat} aria-label={t(cat as Parameters<typeof t>[0])}>
-          <h3 className="dplan-subtitle">{t(cat as Parameters<typeof t>[0])}</h3>
+          <h3 className="section-subtitle">{t(cat as Parameters<typeof t>[0])}</h3>
           <table className="keys-table">
             <thead>
               <tr>

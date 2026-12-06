@@ -130,9 +130,9 @@ test("NewDomainEvent : enveloppe versionnée", () => {
 test("IPC : enveloppe stricte, canaux connus uniquement, pas de prototype pollution", () => {
   assert.equal(IpcEnvelope.safeParse({ requestId: randomUUID(), channel: "app.info", payload: {} }).success, true);
   assert.equal(IpcEnvelope.safeParse({ requestId: "x", channel: "app.info", payload: {} }).success, false);
-  // Domaine en camelCase (ex. deployPlan.*) : accepté par l'enveloppe.
+  // Domaine en camelCase (ex. someDomain.*) : accepté par l'enveloppe.
   assert.equal(
-    IpcEnvelope.safeParse({ requestId: randomUUID(), channel: "deployPlan.get", payload: {} }).success,
+    IpcEnvelope.safeParse({ requestId: randomUUID(), channel: "someDomain.get", payload: {} }).success,
     true,
   );
   assert.equal(

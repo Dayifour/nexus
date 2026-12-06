@@ -1,6 +1,6 @@
 // Nouvelle session d'agent, en trois choix simples : l'agent, la consigne, le mode (trois grandes cartes).
 import * as RDialog from "@radix-ui/react-dialog";
-import { Bot, Check, Hand, MessageSquare, Mic, Shield, Sparkles, SquareTerminal, X, Zap } from "lucide-react";
+import { Check, Cpu, Eye, FastForward, MessageSquare, Play, Shield, SquareTerminal, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
 import { toNexusError, type NexusError } from "../api.ts";
@@ -11,15 +11,15 @@ import { readPref, writePref } from "../stores/util.ts";
 import { NON_AGENT_TOOLS, type SessionMode } from "../types.ts";
 import { Button, ErrorNotice, Kbd, Skeleton, cx } from "../ui/primitives.tsx";
 import { openAgentTerminal, openSession, openSideBySide } from "../workbench/dock.ts";
-import { VoiceDictation } from "./VoiceDictation.tsx";
-import { agentName } from "../ui/AgentAvatar.tsx";
+import { AgentAvatar, agentName, familyOf } from "../ui/AgentAvatar.tsx";
+import { AgentLoginCard } from "../ui/AgentLoginCard.tsx";
 import { authHelp } from "../ui/AgentChip.tsx";
 import { AgentSetup } from "../ui/AgentSetup.tsx";
 
-const MODES: Array<{ id: SessionMode; icon: typeof Zap }> = [
-  { id: "autonomous", icon: Zap },
+const MODES: Array<{ id: SessionMode; icon: typeof FastForward }> = [
+  { id: "autonomous", icon: FastForward },
   { id: "sandboxed", icon: Shield },
-  { id: "supervised", icon: Hand },
+  { id: "supervised", icon: Eye },
 ];
 
 /** Agents dont la TUI interactive est proposée par défaut (mode « Terminal »). */
@@ -49,7 +49,6 @@ export function NewSessionDialog() {
   const [prompt, setPrompt] = useState("");
   const [title, setTitle] = useState("");
   const [mode, setMode] = useState<SessionMode>("supervised");
-  const [dictation, setDictation] = useState(false);
   const [interactive, setInteractive] = useState(false);
   const [compare, setCompare] = useState(false);
   const [picks, setPicks] = useState<string[]>([]);
@@ -81,6 +80,8 @@ export function NewSessionDialog() {
     setError(undefined);
     void useAppStore.getState().loadDiagnostics();
     const stored = readPref("nexus.sessionMode");
+    setCompare(false);
+    setPicks([]);
     setMode(isMode(stored) ? stored : (settings?.defaultMode ?? "supervised"));
     requestAnimationFrame(() => promptRef.current?.focus());
   }, [open, settings?.defaultMode]);
@@ -100,6 +101,10 @@ export function NewSessionDialog() {
   const connectorId = agents.length > 0 ? agent : customAgent.trim();
   const validConnector = /^[a-z0-9][a-z0-9-]{1,62}$/.test(connectorId);
   const sandboxUnusable = capabilities?.sandbox.usable === false;
+  // Le mode affiché est toujours celui lancé : un mode mémorisé devenu indisponible (sandbox inutilisable) est corrigé.
+  useEffect(() => {
+    if (open && sandboxUnusable && mode === "sandboxed") setMode("supervised");
+  }, [open, sandboxUnusable, mode]);
   // En session interactive (terminal), la consigne est facultative : on dialogue ensuite avec l'agent.
   const canStart = compare
     ? picks.length >= 2 && prompt.trim().length > 0 && !busy
@@ -201,7 +206,7 @@ export function NewSessionDialog() {
             <div className="modal-header">
               <div className="flex items-center gap-3">
                 <div className="new-session-icon" aria-hidden>
-                  <Sparkles size={18} />
+                  <Cpu size={18} />
                 </div>
                 <div>
                   <RDialog.Title className="modal-title">{t("cmd.newSession")}</RDialog.Title>
@@ -226,57 +231,56 @@ export function NewSessionDialog() {
                     </label>
                   )}
                 </legend>
-                {compare && <p className="text-[11.5px] text-fg-subtle mb-2">{t("newSession.compareHint")}</p>}
+                {compare && <p className="text-[12px] text-fg-subtle mb-2">{t("newSession.compareHint")}</p>}
                 {inventory.loading && !inventory.data && <Skeleton lines={1} />}
                 {agents.length > 0 ? (
                   <div className="agent-grid" role="radiogroup" aria-label={t("newSession.agent")}>
-                    {agents.map((a) => (
-                      <button
-                        key={a.id}
-                        type="button"
-                        role={compare ? "checkbox" : "radio"}
-                        aria-checked={compare ? picks.includes(a.id) : agent === a.id}
-                        className={cx(
-                          "agent-card",
-                          (compare ? picks.includes(a.id) : agent === a.id) && "is-selected",
-                          a.warn && "is-unavailable",
-                        )}
-                        disabled={Boolean(a.warn)}
-                        aria-describedby={a.warn ? `agent-help-${a.id}` : undefined}
-                        onClick={() => {
-                          setAgent(a.id);
-                          if (compare)
-                            setPicks((p) =>
-                              p.includes(a.id) ? p.filter((x) => x !== a.id) : p.length < 6 ? [...p, a.id] : p,
-                            );
-                        }}
-                      >
-                        <Bot size={15} aria-hidden />
-                        <span className="min-w-0">
-                          <span className="block truncate font-medium">{a.label}</span>
-                          {a.warn ? (
-                            <span id={`agent-help-${a.id}`} className="block text-[11px] text-warning leading-snug">
-                              {t("agents.notConnected")} — {a.warn}
-                            </span>
-                          ) : (
+                    {agents.map((a) =>
+                      a.warn ? (
+                        <AgentLoginCard key={a.id} connectorId={a.id} onBeforeConnect={() => setOpen(false)} />
+                      ) : (
+                        <button
+                          key={a.id}
+                          type="button"
+                          role={compare ? "checkbox" : "radio"}
+                          aria-checked={compare ? picks.includes(a.id) : agent === a.id}
+                          className={cx(
+                            "agent-card",
+                            (compare ? picks.includes(a.id) : agent === a.id) && "is-selected",
+                          )}
+                          onClick={() => {
+                            setAgent(a.id);
+                            if (compare)
+                              setPicks((p) =>
+                                p.includes(a.id) ? p.filter((x) => x !== a.id) : p.length < 6 ? [...p, a.id] : p,
+                              );
+                          }}
+                        >
+                          <AgentAvatar
+                            label={a.label}
+                            family={familyOf(a.kind === "api" ? `${a.id} ${a.detail ?? ""}` : a.id)}
+                            size={26}
+                          />
+                          <span className="min-w-0">
+                            <span className="block truncate font-medium">{a.label}</span>
                             <span className="block truncate text-[11px] text-fg-subtle">
                               {a.kind === "api" ? "API · " : "CLI · "}
                               {a.detail ?? ""}
                             </span>
-                          )}
-                        </span>
-                      </button>
-                    ))}
+                          </span>
+                        </button>
+                      ),
+                    )}
                   </div>
                 ) : (
                   inventory.data && (
                     <div className="flex flex-col gap-2">
-                      <p className="text-[12.5px] text-fg-muted">{t("newSession.noAgents")}</p>
+                      <p className="text-[13px] text-fg-muted">{t("newSession.noAgents")}</p>
                       <AgentSetup />
                       {/* Connecteur personnalisé : réservé aux cas avancés, jamais la voie par défaut. */}
                       <details className="text-[12px]">
                         <summary className="cursor-pointer text-fg-muted">{t("newSession.other")}</summary>
-                        <p className="text-[11.5px] text-fg-subtle my-1">{t("newSession.otherHint")}</p>
+                        <p className="text-[12px] text-fg-subtle my-1">{t("newSession.otherHint")}</p>
                         <input
                           className="input font-mono"
                           placeholder="my-connector"
@@ -321,23 +325,8 @@ export function NewSessionDialog() {
                       maxLength={120}
                       onChange={(e) => setTitle(e.target.value)}
                     />
-                    <button
-                      type="button"
-                      className={cx("icon-btn icon-btn-sm", dictation && "is-active")}
-                      aria-label={t("newSession.dictate")}
-                      title={t("newSession.dictate")}
-                      aria-pressed={dictation}
-                      onClick={() => setDictation(!dictation)}
-                    >
-                      <Mic size={14} />
-                    </button>
                   </div>
                 </div>
-                {dictation && (
-                  <div className="mt-2">
-                    <VoiceDictation onInsert={(text) => setPrompt((p) => (p ? `${p}\n${text}` : text))} />
-                  </div>
-                )}
               </fieldset>
 
               <fieldset>
@@ -405,13 +394,13 @@ export function NewSessionDialog() {
             </div>
 
             <div className="modal-footer">
-              <span className="mr-auto text-[11.5px] text-fg-subtle">
+              <span className="mr-auto text-[12px] text-fg-subtle">
                 <Kbd spec="mod+enter" /> {t("newSession.toStart")}
               </span>
               <RDialog.Close asChild>
                 <Button variant="ghost">{t("common.cancel")}</Button>
               </RDialog.Close>
-              <Button type="submit" variant="primary" busy={busy} disabled={!canStart} icon={<Sparkles size={14} />}>
+              <Button type="submit" variant="primary" busy={busy} disabled={!canStart} icon={<Play size={14} />}>
                 {t("newSession.start")}
               </Button>
             </div>

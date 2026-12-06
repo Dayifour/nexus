@@ -1,7 +1,7 @@
 // Adaptateur CLI générique (FR-005) pour les CLI sans flux structuré vérifié (Gemini, Hermes, OpenCode, Qwen…).
 // Chaque ligne de sortie devient un événement `output` ; un code de sortie 0 termine la tâche. Maturité `beta` :
 // aucune capacité n'est revendiquée au-delà de « chat » tant qu'elle n'a pas été testée contre la version réelle.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentConnector, AgentEvent, AgentTaskRequest, ConnectorManifest, ProbeResult } from "@nexus/contracts";
@@ -10,6 +10,9 @@ import type { CliSignature } from "../signatures.ts";
 import { refuse } from "./claude.ts";
 import { hermesScope, parseHermesSessionId } from "./hermes.ts";
 import { runCliTask, type OutputNormalizer } from "./run-cli.ts";
+
+/** Taille maximale d'une consigne passée en argument (marge sous la limite Linux de 128 Kio par argument). */
+const MAX_ARG_PROMPT_BYTES = 120 * 1024;
 
 export type GenericCliConfig = {
   signature: CliSignature;
@@ -51,7 +54,9 @@ export const GENERIC_INVOCATIONS: Record<string, Omit<GenericCliConfig, "signatu
     resumeArgs: (id) => ["--resume", id],
   },
   // Vérifié en réel (OpenCode 1.19) : fichier créé, code 0. Lecture seule : agent intégré `plan` (éditions refusées).
-  "opencode-cli": { args: ["run"], promptVia: "last-arg", readOnlyArgs: ["--agent", "plan"] },
+  // `--auto` (aide de `opencode run` 1.19) : en exécution non interactive, personne ne peut répondre à une demande
+  // d'autorisation « ask » ; même règle que `--yolo` pour Gemini et Qwen.
+  "opencode-cli": { args: ["run"], promptVia: "last-arg", freeArgs: ["--auto"], readOnlyArgs: ["--agent", "plan"] },
   // Options vérifiées dans l'aide des versions installées (Gemini CLI 0.63, Qwen Code 0.25) ; exécution réelle
   // en attente de la connexion de l'utilisateur (sans connexion : code 41 pour Gemini, 1 pour Qwen).
   // `--skip-trust` : sans lui, Gemini ignore `--yolo` dans un dossier « non approuvé » et n'écrit rien (ouvrir le
@@ -178,6 +183,16 @@ export class GenericCliConnector implements AgentConnector {
     const readOnly = req.permissionsPolicyId === "read-only";
     if (readOnly && !this.#cfg.readOnlyArgs)
       return refuse(req.taskId, "policy_denied", `${this.manifest.displayName} ne propose pas de mode lecture seule`);
+    // Consigne passée en argument : bornée par le système (128 Kio par argument sous Linux). Au-delà, refus clair
+    // plutôt qu'un échec de lancement incompréhensible.
+    if (this.#cfg.promptVia === "last-arg" && Buffer.byteLength(req.prompt, "utf8") > MAX_ARG_PROMPT_BYTES)
+      return refuse(
+        req.taskId,
+        "policy_denied",
+        `Consigne trop longue pour ${this.manifest.displayName} (limite d'environ 120 Ko) : raccourcissez-la`,
+      );
+    // Une consigne commençant par « - » serait lue comme une option par l'analyseur d'arguments du CLI.
+    const argPrompt = req.prompt.startsWith("-") ? ` ${req.prompt}` : req.prompt;
     let started = false;
     const hermes = this.manifest.id === "hermes-cli";
     const text = createPlainTextNormalizer(hermes ? { sessionId: parseHermesSessionId } : {});
@@ -211,7 +226,7 @@ export class GenericCliConnector implements AgentConnector {
           ...(this.#baseEnv.HOME && { home: this.#baseEnv.HOME }),
           env: this.#baseEnv,
         })
-      : mcpConfigFor(this.manifest.id, req.mcpServers, this.#runtimeDir);
+      : mcpConfigFor(this.manifest.id, req.mcpServers, this.#runtimeDir, this.#baseEnv);
     const task = runCliTask({
       taskId: req.taskId,
       file: this.#binary,
@@ -221,7 +236,7 @@ export class GenericCliConnector implements AgentConnector {
         ...(readOnly ? this.#cfg.readOnlyArgs! : (this.#cfg.freeArgs ?? [])),
         ...(mcp?.args ?? []),
         ...(this.#cfg.promptVia === "last-arg"
-          ? [...(this.#cfg.promptFlag ? [this.#cfg.promptFlag] : []), req.prompt]
+          ? [...(this.#cfg.promptFlag ? [this.#cfg.promptFlag] : []), argPrompt]
           : []),
       ],
       ...(this.#cfg.promptVia === "stdin" && { stdin: req.prompt }),
@@ -244,6 +259,26 @@ export class GenericCliConnector implements AgentConnector {
   }
 }
 
+/** Fichier JSON objet, ou {} s'il est absent ou illisible (jamais d'échec). */
+function readJsonObject(path: string | undefined): Record<string, unknown> {
+  if (!path || !existsSync(path)) return {};
+  try {
+    const v = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Chemin par défaut des réglages système de Gemini CLI et de Qwen Code. */
+function defaultSystemSettings(connectorId: string): string {
+  const dir = connectorId === "gemini-cli" ? "gemini-cli" : "qwen-code";
+  if (process.platform === "darwin")
+    return `/Library/Application Support/${connectorId === "gemini-cli" ? "GeminiCli" : "QwenCode"}/settings.json`;
+  if (process.platform === "win32") return `C:\\ProgramData\\${dir}\\settings.json`;
+  return `/etc/${dir}/settings.json`;
+}
+
 /**
  * Serveurs MCP de Nexus pour les CLI génériques, par un fichier de réglages temporaire désigné par variable
  * d'environnement (les réglages de l'utilisateur restent chargés) :
@@ -254,16 +289,25 @@ export function mcpConfigFor(
   connectorId: string,
   servers: AgentTaskRequest["mcpServers"],
   baseDir?: string,
+  env: Record<string, string | undefined> = {},
 ): { env: Record<string, string>; cleanup: () => void } | undefined {
   if (!servers?.length) return undefined;
   let content: unknown;
   let envName: string;
   if (connectorId === "gemini-cli" || connectorId === "qwen-cli") {
     envName = connectorId === "gemini-cli" ? "GEMINI_CLI_SYSTEM_SETTINGS_PATH" : "QWEN_CODE_SYSTEM_SETTINGS_PATH";
+    // Ce fichier REMPLACE les réglages système en place (administrateur : type d'authentification, proxy…) : ils sont
+    // repris, et seuls les serveurs MCP de l'équipe y sont ajoutés.
+    const base = readJsonObject(env[envName] || defaultSystemSettings(connectorId));
+    const prev = typeof base.mcpServers === "object" && base.mcpServers !== null ? base.mcpServers : {};
     content = {
-      mcpServers: Object.fromEntries(
-        servers.map((s) => [s.name, { command: s.command, args: s.args, env: s.env, trust: true, timeout: 300_000 }]),
-      ),
+      ...base,
+      mcpServers: {
+        ...prev,
+        ...Object.fromEntries(
+          servers.map((s) => [s.name, { command: s.command, args: s.args, env: s.env, trust: true, timeout: 300_000 }]),
+        ),
+      },
     };
   } else if (connectorId === "opencode-cli") {
     envName = "OPENCODE_CONFIG";

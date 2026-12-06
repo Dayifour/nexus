@@ -3,7 +3,6 @@
 import type { IpcPushEvent } from "@nexus/contracts";
 import { subscribe } from "../api.ts";
 import { setSystemAppearance } from "../stores/app.ts";
-import { useDeployPlanStore } from "../stores/deployPlan.ts";
 import { useEditorsStore } from "../stores/editors.ts";
 import { tNow, type TKey } from "../i18n/index.ts";
 import { logEvent } from "../stores/log.ts";
@@ -121,10 +120,6 @@ export function handlePushEvent(event: IpcPushEvent): void {
         soon("orchestras", () => void useOrchestraStore.getState().refresh());
       return;
     }
-    case "deploy-log":
-      // Chaque ligne est affichée dans l'étape de déploiement ; le journal ne la duplique pas.
-      useDeployPlanStore.getState().appendLog(event.projectId, event.stepId, event.line);
-      return;
     case "sandbox-denied":
       logEvent("warn", "sandbox", `${event.target} — ${event.reason}`);
       onSandboxDenied(event);

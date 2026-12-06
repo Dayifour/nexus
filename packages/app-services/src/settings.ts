@@ -9,7 +9,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // Choix du propriétaire (11/10/2026) : copie isolée et relecture par défaut ; Autonome reste à un clic.
   defaultMode: "supervised",
   apiConnectors: [],
-  voice: { cloudOptIn: false },
   sandboxExtraAllow: [],
 };
 
@@ -32,7 +31,28 @@ export class SettingsStore {
   get(): AppSettings {
     if (!existsSync(this.#file)) return structuredClone(DEFAULT_SETTINGS);
     try {
-      const parsed = AppSettings.safeParse({ ...DEFAULT_SETTINGS, ...JSON.parse(readFileSync(this.#file, "utf8")) });
+      // Seules les clés connues sont lues : un réglage d'une version précédente (ex. `voice`, dictée retirée) est
+      // ignoré au lieu de faire perdre tous les réglages.
+      const raw = JSON.parse(readFileSync(this.#file, "utf8")) as Record<string, unknown>;
+      // Chaque réglage est validé séparément (et chaque élément d'une liste) : une valeur invalide revient à son
+      // défaut sans emporter les autres réglages (connecteurs API, domaines autorisés…).
+      const out: Record<string, unknown> = structuredClone(DEFAULT_SETTINGS);
+      for (const [key, field] of Object.entries(AppSettings.shape)) {
+        if (!(key in raw)) continue;
+        const whole = field.safeParse(raw[key]);
+        if (whole.success) out[key] = whole.data;
+        const element = (field as { element?: { safeParse(v: unknown): { success: boolean; data?: unknown } } })
+          .element;
+        if (!whole.success && Array.isArray(raw[key]) && element) {
+          const items = (raw[key] as unknown[]).flatMap((v) => {
+            const one = element.safeParse(v);
+            return one.success ? [one.data] : [];
+          });
+          const kept = field.safeParse(items);
+          if (kept.success) out[key] = kept.data;
+        }
+      }
+      const parsed = AppSettings.safeParse(out);
       return parsed.success ? parsed.data : structuredClone(DEFAULT_SETTINGS);
     } catch {
       return structuredClone(DEFAULT_SETTINGS);
@@ -62,6 +82,14 @@ export class SettingsStore {
     } catch {
       return [];
     }
+  }
+
+  /** Retire un projet de la liste des récents (le projet lui-même et ses sessions ne sont pas touchés). */
+  forgetRecent(projectId: string): void {
+    writeJsonAtomic(
+      this.#recentFile,
+      this.recent().filter((r) => r.projectId !== projectId),
+    );
   }
 
   touchRecent(projectId: string, at: string): void {

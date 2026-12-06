@@ -1,6 +1,6 @@
 // Résolution sûre d'un exécutable dans un PATH fourni explicitement (défense contre la substitution de binaire).
 import { accessSync, constants, realpathSync, statSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 
 export type ResolvedExecutable = { path: string; realPath: string };
 
@@ -16,16 +16,35 @@ export function resolveExecutable(
   onReject: (r: ResolveRejection) => void = () => {},
 ): ResolvedExecutable | null {
   if (!/^[A-Za-z0-9._+-]{1,64}$/.test(name)) return null;
-  for (const dir of pathEnv.split(":")) {
+  // Séparateur de la plateforme (« ; » sous Windows, où « C:\… » contient « : ») ; extensions PATHEXT sous Windows.
+  const exts =
+    process.platform === "win32"
+      ? [
+          "",
+          ...(process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+            .split(";")
+            .filter(Boolean)
+            .map((e) => e.toLowerCase()),
+        ]
+      : [""];
+  for (const dir of pathEnv.split(delimiter)) {
     if (!dir || !isAbsolute(dir)) continue;
-    const candidate = join(dir, name);
-    let realPath: string;
-    try {
-      accessSync(candidate, constants.X_OK);
-      realPath = realpathSync(candidate);
-    } catch {
-      continue;
+    let candidate = "";
+    let realPath = "";
+    for (const ext of exts) {
+      try {
+        const c = join(dir, name + ext);
+        accessSync(c, constants.X_OK);
+        const r = realpathSync(c);
+        if (process.platform === "win32" && !statSync(r).isFile()) continue;
+        candidate = c;
+        realPath = r;
+        break;
+      } catch {
+        /* candidat suivant */
+      }
     }
+    if (!candidate) continue;
     const st = statSync(realPath);
     if (!st.isFile()) {
       onReject({ dir, reason: "not_regular_file" });

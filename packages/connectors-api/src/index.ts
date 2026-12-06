@@ -19,6 +19,8 @@ export {
 } from "./run-api.ts";
 export { ApiConnector } from "./connector.ts";
 export {
+  DEEPSEEK_SPEC,
+  DeepSeekApiConnector,
   OPENAI_SPEC,
   OPENROUTER_SPEC,
   OpenAiApiConnector,

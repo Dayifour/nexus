@@ -1,7 +1,7 @@
 // « Nouvel orchestre » : un objectif, un chef d'orchestre, une équipe d'agents (avec leur spécialité), un mode,
 // le niveau d'autonomie et le parallélisme. Le chef planifie, répartit, fait circuler le travail et relit tout.
 import * as RDialog from "@radix-ui/react-dialog";
-import { Check, Crown, Hand, Orbit, Shield, Sparkles, Users, X, Zap } from "lucide-react";
+import { Check, Eye, FastForward, Network, Play, Shield, Users, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { toNexusError, type NexusError } from "../api.ts";
 import { useT } from "../i18n/index.ts";
@@ -11,15 +11,15 @@ import { useOrchestraStore } from "../stores/orchestra.ts";
 import { NON_AGENT_TOOLS } from "../types.ts";
 import { AgentAvatar, SPECIALTY, agentName, familyOf } from "../ui/AgentAvatar.tsx";
 import { authHelp } from "../ui/AgentChip.tsx";
+import { AgentLoginCard } from "../ui/AgentLoginCard.tsx";
 import { Button, ErrorNotice, Kbd, Skeleton, cx } from "../ui/primitives.tsx";
 import { openOrchestra } from "../workbench/dock.ts";
-import { VoiceDictation } from "./VoiceDictation.tsx";
 
 type Mode = "autonomous" | "sandboxed" | "supervised";
-const MODES: Array<{ id: Mode; icon: typeof Zap }> = [
-  { id: "autonomous", icon: Zap },
+const MODES: Array<{ id: Mode; icon: typeof FastForward }> = [
+  { id: "autonomous", icon: FastForward },
   { id: "sandboxed", icon: Shield },
-  { id: "supervised", icon: Hand },
+  { id: "supervised", icon: Eye },
 ];
 
 export function NewOrchestraDialog() {
@@ -131,7 +131,7 @@ export function NewOrchestraDialog() {
             <div className="modal-header">
               <div className="flex items-center gap-3">
                 <div className="new-session-icon orch-icon" aria-hidden>
-                  <Orbit size={18} />
+                  <Network size={18} />
                 </div>
                 <div>
                   <RDialog.Title className="modal-title">{t("orch.new")}</RDialog.Title>
@@ -168,9 +168,6 @@ export function NewOrchestraDialog() {
                       }
                     }}
                   />
-                  <div className="prompt-bar justify-end">
-                    <VoiceDictation onInsert={(text) => setGoal((g) => (g ? `${g}\n${text}` : text))} />
-                  </div>
                 </div>
               </fieldset>
 
@@ -180,12 +177,12 @@ export function NewOrchestraDialog() {
                 </legend>
                 {inventory.loading && !inventory.data && <Skeleton lines={2} />}
                 {inventory.data && agents.length === 0 && (
-                  <p className="text-[12.5px] text-fg-muted">{t("orch.noAgents")}</p>
+                  <p className="text-[13px] text-fg-muted">{t("orch.noAgents")}</p>
                 )}
                 {agents.length > 0 && (
                   <>
                     <p className="orch-sub">
-                      <Crown size={12} aria-hidden /> {t("orch.lead")}
+                      <Network size={12} aria-hidden /> {t("orch.lead")}
                     </p>
                     <div className="orch-lead-row" role="radiogroup" aria-label={t("orch.lead")}>
                       {agents.map((a) => (
@@ -199,7 +196,7 @@ export function NewOrchestraDialog() {
                           className={cx("orch-chip", lead === a.id && "is-selected", a.unauth && "is-unavailable")}
                           onClick={() => setLead(a.id)}
                         >
-                          <AgentAvatar label={agentName(a.id)} family={familyOf(a.id)} size={20} lead={lead === a.id} />
+                          <AgentAvatar label={agentName(a.id)} family={familyOf(a.id)} size={20} />
                           {agentName(a.id)}
                         </button>
                       ))}
@@ -210,30 +207,26 @@ export function NewOrchestraDialog() {
                     <div className="agent-grid" role="group" aria-label={t("orch.members")}>
                       {agents.map((a) => {
                         const on = members.includes(a.id);
+                        if (a.unauth)
+                          return (
+                            <AgentLoginCard key={a.id} connectorId={a.id} onBeforeConnect={() => setOpen(false)} />
+                          );
                         return (
                           <button
                             key={a.id}
                             type="button"
                             role="checkbox"
                             aria-checked={on}
-                            className={cx("agent-card orch-member", on && "is-selected", a.unauth && "is-unavailable")}
-                            disabled={a.unauth}
-                            aria-describedby={a.unauth ? `orch-help-${a.id}` : undefined}
+                            className={cx("agent-card orch-member", on && "is-selected")}
                             onClick={() => toggleMember(a.id)}
                             data-testid={`orch-member-${a.id}`}
                           >
                             <AgentAvatar label={agentName(a.id)} family={familyOf(a.id)} size={26} />
                             <span className="min-w-0 flex-1">
                               <span className="block truncate font-medium">{agentName(a.id)}</span>
-                              {a.unauth ? (
-                                <span id={`orch-help-${a.id}`} className="block text-[11px] text-warning leading-snug">
-                                  {t("agents.notConnected")} — {authHelp(t, a.id)}
-                                </span>
-                              ) : (
-                                <span className="block truncate text-[11px] text-fg-subtle">
-                                  {SPECIALTY[a.id] ? t(SPECIALTY[a.id]) : t("orch.spec.other")}
-                                </span>
-                              )}
+                              <span className="block truncate text-[11px] text-fg-subtle">
+                                {SPECIALTY[a.id] ? t(SPECIALTY[a.id]) : t("orch.spec.other")}
+                              </span>
                             </span>
                             {on && <Check size={14} className="text-accent shrink-0" aria-hidden />}
                           </button>
@@ -331,13 +324,13 @@ export function NewOrchestraDialog() {
             </div>
 
             <div className="modal-footer">
-              <span className="mr-auto text-[11.5px] text-fg-subtle">
+              <span className="mr-auto text-[12px] text-fg-subtle">
                 <Kbd spec="mod+enter" /> {t("newSession.toStart")}
               </span>
               <RDialog.Close asChild>
                 <Button variant="ghost">{t("common.cancel")}</Button>
               </RDialog.Close>
-              <Button type="submit" variant="primary" busy={busy} icon={<Sparkles size={14} />}>
+              <Button type="submit" variant="primary" busy={busy} icon={<Play size={14} />}>
                 {t("orch.launch")}
               </Button>
             </div>

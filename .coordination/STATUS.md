@@ -80,3 +80,12 @@ Corrections vérifiées sous Linux (`pnpm run check` et E2E : voir la CI) :
 État honnête : Linux est la seule plateforme vérifiée. PR GitHub et hébergeurs vérifiés contre des faux uniquement. Dictée
 jamais exécutée en réel (whisper.cpp ou consentement cloud requis). Connecteurs API : conversation seulement, sans outil,
 non vérifiés avec de vraies clés.
+
+## Audit du 04/12/2026
+
+Audit complet (interface, processus principal et services, connecteurs avec vérification des versions actuelles des
+CLI) et corrections : voir `.coordination/AUDIT-2026-12-04.md` (plan, état de chaque point, reste ouvert). Points
+marquants : arrêt d'orchestre et arrêt d'urgence réellement immédiats, bus de l'équipe fonctionnel dans l'application
+empaquetée, Windows (confiance des URL), reprise Codex, TUI d'agents dans la frontière de processus, hooks d'état
+Gemini/Qwen, DeepSeek (connecteur API), Markdown des agents rendu, bouton « Se connecter », système de design unifié.
+

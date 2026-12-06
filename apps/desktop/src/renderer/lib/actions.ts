@@ -18,7 +18,9 @@ import { useFilesStore } from "../stores/files.ts";
  */
 export function errorText(e: unknown): string {
   const err = toNexusError(e);
-  const label = tNow(`err.${err.code}` as TKey);
+  const key = `err.${err.code}` as TKey;
+  // Code inconnu de l'interface : libellé générique, jamais la clé brute « err.xyz ».
+  const label = tNow(key) === key ? tNow("err.internal_error") : tNow(key);
   // Codes sans message utile pour l'utilisateur : libellé localisé (le détail technique reste dans le Journal).
   const technical = err.code === "unknown_channel" || err.code === "bridge_missing" || err.code === "internal_error";
   const text = err.message && !technical ? err.message.slice(0, 300) : label;
@@ -39,6 +41,7 @@ export async function openProjectPath(path: string): Promise<boolean> {
   }
   try {
     const project = await useProjectStore.getState().openPath(path);
+    if (!project) return false;
     toast.success(tNow("welcome.opened", { name: project.name }));
     return true;
   } catch (e) {
@@ -47,13 +50,15 @@ export async function openProjectPath(path: string): Promise<boolean> {
   }
 }
 
-export async function openFolderDialog(): Promise<void> {
+/** Dialogue natif de choix de dossier ; vrai si un projet a effectivement été ouvert. */
+export async function openFolderDialog(): Promise<boolean> {
   try {
     const { path } = await call("app.pickFolder", {});
-    if (path) await openProjectPath(path);
+    return path ? await openProjectPath(path) : false;
   } catch (e) {
     if (isUnavailable(e)) useOpenPathDialog.getState().setOpen(true);
     else toast.error(errorText(e));
+    return false;
   }
 }
 

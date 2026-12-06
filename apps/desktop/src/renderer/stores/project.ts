@@ -36,8 +36,8 @@ interface ProjectState {
   recent: Res<RecentProject[]>;
   opening: boolean;
   loadRecent(): Promise<void>;
-  /** Ouvre le dossier `rootPath` (absolu) ; lève une NexusError en cas de refus. */
-  openPath(rootPath: string): Promise<ProjectSummary>;
+  /** Ouvre le dossier `rootPath` (absolu) ; lève une NexusError en cas de refus, `undefined` si l'utilisateur annule. */
+  openPath(rootPath: string): Promise<ProjectSummary | undefined>;
   /** Ouvre `project` ; faux si l'utilisateur a annulé (modifications non enregistrées du projet courant). */
   openProject(project: ProjectSummary): Promise<boolean>;
   importArchive(): Promise<ProjectSummary | undefined>;
@@ -87,8 +87,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
           existing ??
           (await call("projects.create", { name: baseName(path).slice(0, 200) || "project", rootPath: path }));
       }
-      await get().openProject(project);
-      return project;
+      return (await get().openProject(project)) ? project : undefined;
     } finally {
       set({ opening: false });
     }
@@ -107,7 +106,7 @@ export const useProjectStore = create<ProjectState>()((set, get) => ({
     const { projectId } = await call("projects.import", {});
     if (!projectId) return undefined;
     const project = (await call("projects.list", {})).find((p) => p.projectId === projectId);
-    if (project) await get().openProject(project);
+    if (!project || !(await get().openProject(project))) return undefined;
     return project;
   },
   async close() {

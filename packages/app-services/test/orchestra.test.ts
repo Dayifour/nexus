@@ -111,6 +111,14 @@ async function setup(t: TestContext, opts: { sandbox?: boolean } = {}) {
   chmodSync(join(bin, "fakebad"), 0o755);
   const bad = mk("fake-bad", "Fake Bad", "fakebad", false);
   await bad.probe();
+  // Agent très lent : sert à vérifier qu'un arrêt n'attend pas la fin de son travail.
+  writeFileSync(
+    join(bin, "fakeslow"),
+    '#!/bin/sh\n[ "$1" = --version ] && { echo fakeslow 1.0.0; exit 0; }\nexec sleep 120\n',
+  );
+  chmodSync(join(bin, "fakeslow"), 0o755);
+  const slow = mk("fake-slow", "Fake Slow", "fakeslow", false);
+  await slow.probe();
   const lead = mk("fake-lead", "Fake Lead", "fakelead");
   const work = mk("fake-work", "Fake Work", "fakework");
   await lead.probe();
@@ -130,7 +138,7 @@ async function setup(t: TestContext, opts: { sandbox?: boolean } = {}) {
         cgroups: false,
         reasons: ["test"],
       },
-      extraConnectors: [lead, work, bad],
+      extraConnectors: [lead, work, bad, slow],
       push: (e) => events.push(e),
     });
     svcRef.svc = svc;
@@ -380,6 +388,9 @@ test("Orchestre : fichiers modifiés par l'équipe puis intégration au projet (
     ["api/done.txt", "ui/done.txt"],
   );
   assert.equal(existsSync(join(repo, "api", "done.txt")), false);
+  // Diff d'un fichier de l'onglet Changements : avant (rien) / après (travail de l'équipe).
+  const fd = await call("orchestra.fileDiff", { missionId, path: "api/done.txt" });
+  assert.deepEqual(fd, { original: "", modified: "v2\n" });
   const ws = (await call("orchestra.get", { missionId })).workspacePath!;
   assert.ok(existsSync(ws));
   await call("orchestra.merge", { missionId });
@@ -389,6 +400,29 @@ test("Orchestre : fichiers modifiés par l'équipe puis intégration au projet (
   const branches = execFileSync("git", ["-C", repo, "branch", "--list", "nexus/*"], { encoding: "utf8" });
   assert.equal(branches.trim(), "", "branche fusionnée supprimée");
   assert.equal((await call("orchestra.get", { missionId })).workspacePath, undefined);
+});
+
+test("Arrêt d'urgence : l'orchestre s'arrête aussitôt, aucune tâche ne reste en cours ni n'est relancée", async (t) => {
+  const { repo, call } = await setup(t);
+  const p = await call("projects.open", { rootPath: repo });
+  const { missionId } = await call("orchestra.start", {
+    projectId: p.projectId,
+    goal: "Travail très long",
+    leadConnectorId: "fake-lead",
+    memberConnectorIds: ["fake-slow"],
+    mode: "supervised",
+    autonomy: "full",
+    maxParallel: 1,
+  });
+  await until(async () => (await call("orchestra.get", { missionId })).tasks.some((x) => x.status === "running"));
+  const started = Date.now();
+  await call("app.emergencyStop", {});
+  await until(async () => (await call("orchestra.get", { missionId })).phase === "stopped", 15_000);
+  assert.ok(Date.now() - started < 15_000, "arrêt sans attendre la fin de l'agent");
+  // Rien ne repart après l'arrêt (pas de tâche suivante lancée par la boucle).
+  await new Promise((r) => setTimeout(r, 1500));
+  const d = await call("orchestra.get", { missionId });
+  assert.ok(!d.tasks.some((x) => x.status === "running" || x.status === "queued"), JSON.stringify(d.tasks));
 });
 
 test("Orchestre : agent défaillant → raison affichée, tâches réattribuées à un autre agent, objectif atteint", async (t) => {

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 32 32">
+  <!-- Nexus AI : quatre nœuds reliés en « N » (agents orchestrés). Source de l'icône de l'application. -->
+  <rect width="32" height="32" rx="7.2" fill="#16181d"/>
+  <rect x="0.25" y="0.25" width="31.5" height="31.5" rx="7" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="0.5"/>
+  <path d="M10 22V10l12 12V10" fill="none" stroke="#ebecef" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="10" cy="22" r="2.4" fill="#ebecef"/>
+  <circle cx="10" cy="10" r="2.4" fill="#ebecef"/>
+  <circle cx="22" cy="22" r="2.4" fill="#ebecef"/>
+  <circle cx="22" cy="10" r="2.4" fill="#2f6fea"/>
+</svg>

@@ -1,11 +1,24 @@
 // Agents : bouton « Nouvelle session », liste des sessions avec état en direct, agents détectés sur la machine.
 import * as CM from "@radix-ui/react-context-menu";
-import { Bot, Copy, Hand, Plus, RefreshCw, RotateCcw, Search, Shield, SquareTerminal, Trash2, Zap } from "lucide-react";
+import {
+  Copy,
+  Cpu,
+  Eye,
+  FastForward,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Shield,
+  SquareTerminal,
+  Trash2,
+} from "lucide-react";
 import { toast } from "sonner";
 import { useEffect, useState } from "react";
 import { useT, useTd } from "../i18n/index.ts";
 import {
   canResume,
+  canDeleteSession,
   deleteSession,
   isInteractiveSession,
   openSessionTerminal,
@@ -21,7 +34,7 @@ import { AgentChip } from "../ui/AgentChip.tsx";
 import { AgentSetup, RescanButton } from "../ui/AgentSetup.tsx";
 import { agentName } from "../ui/AgentAvatar.tsx";
 
-const MODE_ICONS = { autonomous: Zap, sandboxed: Shield, supervised: Hand, other: Bot } as const;
+const MODE_ICONS = { autonomous: FastForward, sandboxed: Shield, supervised: Eye, other: Cpu } as const;
 
 export function relativeTime(iso: string, lang: "fr" | "en"): string {
   const diff = (Date.now() - new Date(iso).getTime()) / 1000;
@@ -80,9 +93,7 @@ export function SessionRow({ s }: { s: SessionSummary }) {
               <span className="session-row-meta">
                 <Icon size={11} aria-hidden /> <span title={s.connectorId}>{agentName(s.connectorId)}</span> ·{" "}
                 {live ? (
-                  <span className={cx(live === "needs_input" && "text-warning", live === "error" && "text-danger")}>
-                    {td("live.", live)}
-                  </span>
+                  <span className={cx(live === "needs_input" && "text-fg")}>{td("live.", live)}</span>
                 ) : (
                   td("status.", s.status)
                 )}
@@ -100,7 +111,7 @@ export function SessionRow({ s }: { s: SessionSummary }) {
                 <RotateCcw size={13} />
               </IconButton>
             ) : null}
-            {!working && (
+            {!working && canDeleteSession(s) && (
               <IconButton size="sm" label={t("session.delete")} onClick={() => void deleteSession(s)}>
                 <Trash2 size={13} />
               </IconButton>
@@ -111,7 +122,7 @@ export function SessionRow({ s }: { s: SessionSummary }) {
       <CM.Portal>
         <CM.Content className="menu" collisionPadding={8}>
           <CM.Item className="menu-item" onSelect={() => openSession(s.taskId, s.title)}>
-            <Bot size={14} /> {t("session.open")}
+            <Cpu size={14} /> {t("session.open")}
           </CM.Item>
           {s.terminalId && (
             <CM.Item className="menu-item" onSelect={() => openSessionTerminal(s)}>
@@ -126,10 +137,14 @@ export function SessionRow({ s }: { s: SessionSummary }) {
           <CM.Item className="menu-item" onSelect={() => void navigator.clipboard?.writeText(s.title).catch(() => {})}>
             <Copy size={14} /> {t("session.copyTitle")}
           </CM.Item>
-          <CM.Separator className="menu-sep" />
-          <CM.Item className="menu-item menu-danger" onSelect={() => void deleteSession(s)}>
-            <Trash2 size={14} /> {t("session.delete")}
-          </CM.Item>
+          {canDeleteSession(s) && (
+            <>
+              <CM.Separator className="menu-sep" />
+              <CM.Item className="menu-item menu-danger" onSelect={() => void deleteSession(s)}>
+                <Trash2 size={14} /> {t("session.delete")}
+              </CM.Item>
+            </>
+          )}
         </CM.Content>
       </CM.Portal>
     </CM.Root>
@@ -178,7 +193,7 @@ export function AgentsView() {
   const installed = (inventory.data ?? []).filter((p) => p.installed && !NON_AGENT_TOOLS.has(p.connectorId));
 
   return (
-    <div className="sidebar-view" aria-label={t("view.agents")}>
+    <section className="sidebar-view" aria-label={t("view.agents")}>
       <SectionTitle
         actions={
           <IconButton size="sm" label={t("common.refresh")} onClick={() => void refresh()}>
@@ -251,7 +266,7 @@ export function AgentsView() {
             <p className="px-4 py-3 text-[12px] text-fg-subtle">{t("agents.noMatch")}</p>
           ) : (
             <>
-              <EmptyState icon={<Bot size={24} />} title={t("agents.emptyTitle")}>
+              <EmptyState icon={<Cpu size={24} />} title={t("agents.emptyTitle")}>
                 {t("agents.emptyBody")}
               </EmptyState>
               {/* Aucun agent installé : pas de cul-de-sac, on montre comment en installer un. */}
@@ -287,6 +302,6 @@ export function AgentsView() {
           ))}
         </div>
       </div>
-    </div>
+    </section>
   );
 }

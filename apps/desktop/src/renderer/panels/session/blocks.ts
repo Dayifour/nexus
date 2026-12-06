@@ -11,12 +11,16 @@ export type Block =
   | { kind: "text"; key: string; channel: "message" | "stdout"; text: string }
   | { kind: "stderr"; key: string; text: string }
   | { kind: "tool"; key: string; tool: string; ref: string }
+  /** Appel d'outil lu dans le journal d'un CLI : nom et cible (fichier, commande…). */
+  | { kind: "tool-call"; key: string; tool: string; target: string }
   | {
       kind: "system";
       key: string;
       tone: "info" | "success" | "danger";
       msg: "started" | "completed" | "failed";
       detail?: string;
+      /** Code technique de l'échec, affiché en infobulle. */
+      code?: string;
     }
   | { kind: "usage"; key: string; event: Extract<AgentEvent, { kind: "usage" }> }
   | { kind: "user"; key: string; text: string }
@@ -148,7 +152,7 @@ class BlockBuilder {
           break;
         case "failed":
           this.lastFailure = `[${event.code}] ${event.message}`;
-          out.push({ kind: "system", key, tone: "danger", msg: "failed", detail: this.lastFailure });
+          out.push({ kind: "system", key, tone: "danger", msg: "failed", detail: event.message, code: event.code });
           break;
       }
     }

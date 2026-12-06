@@ -31,7 +31,10 @@ export function Modal({
     <RDialog.Root open={open} onOpenChange={onOpenChange}>
       <RDialog.Portal>
         <RDialog.Overlay className="overlay" />
-        <RDialog.Content className={cx("modal", `modal-${size}`, className)} aria-describedby={undefined}>
+        <RDialog.Content
+          className={cx("modal", `modal-${size}`, className)}
+          {...(!description && { "aria-describedby": undefined })}
+        >
           <div className="modal-header">
             <div className="min-w-0">
               <RDialog.Title className="modal-title">{title}</RDialog.Title>
@@ -126,6 +129,10 @@ export function AskHost() {
   const current = useAskStore((s) => s.current);
   const [, force] = useState(0);
   const [value, setValue] = useState("");
+  // Focus initial sur le premier choix non destructeur : Entrée ne doit jamais arrêter un agent ou supprimer par défaut.
+  const choices = current?.choices ?? [];
+  const firstSafe = choices.findIndex((c) => c.variant !== "danger");
+  const safeIndex = firstSafe < 0 ? 0 : firstSafe;
   useEffect(() => setValue(current?.input?.initial ?? ""), [current]);
   const close = (choice: string | undefined) => {
     current?.resolve(choice, value);
@@ -144,7 +151,7 @@ export function AskHost() {
             <Button
               key={c.id}
               variant={c.variant ?? "secondary"}
-              autoFocus={i === 0 && !current?.input}
+              autoFocus={i === safeIndex && !current?.input}
               onClick={() => close(c.id)}
             >
               {c.label}

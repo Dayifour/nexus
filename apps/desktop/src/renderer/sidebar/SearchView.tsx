@@ -45,6 +45,8 @@ export function SearchView() {
   useEffect(() => {
     if (!projectId || !query.trim()) {
       setHits([]);
+      setLoading(false);
+      setError(undefined);
       return;
     }
     let alive = true;
@@ -72,7 +74,7 @@ export function SearchView() {
   }, [projectId, query]);
 
   return (
-    <div className="sidebar-view" aria-label={t("view.search")}>
+    <section className="sidebar-view" aria-label={t("view.search")}>
       <SectionTitle>{t("view.search")}</SectionTitle>
       <div className="px-3 pb-2">
         <div className="search-box">
@@ -111,7 +113,7 @@ export function SearchView() {
           </EmptyState>
         )}
         {query.trim() && !loading && hits.length === 0 && !error && (
-          <p className="px-4 text-[12.5px] text-fg-subtle">{t("search.none")}</p>
+          <p className="px-4 text-[13px] text-fg-subtle">{t("search.none")}</p>
         )}
         {hits.map((h, i) => {
           const name = h.path.split("/").pop() ?? h.path;
@@ -138,6 +140,6 @@ export function SearchView() {
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }

@@ -1,4 +1,4 @@
-// OpenAI Chat Completions en flux SSE, et OpenRouter (API compatible OpenAI).
+// OpenAI Chat Completions en flux SSE, OpenRouter et DeepSeek (API compatibles OpenAI).
 // Formats d'après la documentation publique (non vérifiés contre l'API réelle) :
 //   POST {base}/chat/completions, `Authorization: Bearer <clé>`, `stream: true`,
 //   `stream_options.include_usage: true` → dernier chunk avec `choices: []` et `usage`.
@@ -93,6 +93,26 @@ export const OPENROUTER_SPEC: ProviderSpec = {
   createDecoder: createOpenAiChatDecoder,
   // OpenRouter : 402 = crédits insuffisants (reste provider_error, message fournisseur conservé).
 };
+
+// DeepSeek (documentation publique, non vérifiée contre l'API réelle) : base https://api.deepseek.com, limite
+// `max_tokens`, raisonnement du mode « thinking » dans `delta.reasoning_content` (ignoré : seul `content` est affiché).
+export const DEEPSEEK_SPEC: ProviderSpec = {
+  defaultId: "deepseek-api",
+  displayName: "DeepSeek API",
+  defaultBaseUrl: "https://api.deepseek.com",
+  buildRequest: (i) => ({
+    url: `${i.baseUrl}/chat/completions`,
+    headers: { authorization: `Bearer ${i.apiKey}`, "content-type": "application/json" },
+    body: chatBody(i, "max_tokens", i.maxOutputTokens),
+  }),
+  createDecoder: createOpenAiChatDecoder,
+};
+
+export class DeepSeekApiConnector extends ApiConnector {
+  constructor(opts: ApiConnectorOptions) {
+    super(DEEPSEEK_SPEC, opts);
+  }
+}
 
 export class OpenAiApiConnector extends ApiConnector {
   constructor(opts: ApiConnectorOptions) {

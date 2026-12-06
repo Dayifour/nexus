@@ -5,8 +5,21 @@
 //  3. chaque agent reçoit le travail déjà fait par les autres (transmission) et les messages de l'utilisateur ;
 //  4. le chef relit chaque résultat (diff + critères) : accepté, ou corrections demandées à l'agent (2 tours max) ;
 //  5. le chef rédige la synthèse ; l'utilisateur intègre la branche au projet quand il le souhaite.
+import { resolveExecutable } from "@nexus/process-supervisor";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { appendFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type {
@@ -29,6 +42,7 @@ import { LoopGuard } from "@nexus/usage";
 import type { AppServices } from "./services.ts";
 import { TeamBus, type BusIdentity } from "./team-bus.ts";
 import { localizeMessage } from "./messages.ts";
+import { ProjectWorkspace } from "./files.ts";
 
 const MODE_OF: Record<OrchestraSummary["mode"], PermissionMode> = {
   autonomous: "autonomous",
@@ -51,6 +65,9 @@ const MAX_REVIEW_ROUNDS = 2;
  * Jamais de jeton dans argv : fichier temporaire 0600 (Claude, Gemini, Qwen, OpenCode), portée gérée de Hermes
  * (`HERMES_MANAGED_DIR`), ou variables d'environnement transmises par l'option `env_vars` de Codex.
  */
+/** Temps total accordé à une question au chef (sous le délai de 300 s du client MCP de l'agent). */
+const ASK_LEAD_BUDGET_MS = 270_000;
+
 export const BUS_CONNECTORS: ReadonlySet<string> = new Set([
   "claude-cli",
   "codex-cli",
@@ -104,6 +121,10 @@ type Meta = {
   finalSummary?: string;
 };
 
+/** Fin du fil lue au chargement d'un orchestre, et taille au-delà de laquelle le fichier du fil est compacté. */
+const FEED_TAIL_BYTES = 4 * 1024 * 1024;
+const FEED_COMPACT_BYTES = 16 * 1024 * 1024;
+
 export class Orchestra {
   readonly #svc: AppServices;
   readonly #dir: string;
@@ -116,80 +137,96 @@ export class Orchestra {
   readonly #dirty = new Set<string>();
   #saveTimer: ReturnType<typeof setTimeout> | undefined;
   #writes: Promise<unknown> = Promise.resolve();
+  /** Tâches dont la revue a échoué faute de chef disponible : jamais réattribuées (l'agent n'est pas en cause). */
+  readonly #reviewUnavailable = new Set<string>();
   /** Questions au chef sérialisées par mission (une à la fois). */
   readonly #leadQueue = new Map<string, Promise<unknown>>();
 
   constructor(svc: AppServices) {
     this.#svc = svc;
     this.#dir = join(svc.userDataDir, "orchestra");
-    this.#bus = new TeamBus({
-      status: (id) => this.#busStatus(id),
-      send: async (id, to, text) => {
-        const target = await this.#resolveRecipient(id.missionId, to);
-        this.#update(id.missionId, (m) => {
-          const list = (m.messages ??= []);
-          list.push({ at: new Date().toISOString(), from: id.role, to: target, text });
-          if (list.length > MAX_MESSAGES) {
-            const n = list.length - MAX_MESSAGES;
-            list.splice(0, n);
-            m.messagesBase = (m.messagesBase ?? 0) + n;
-          }
-        });
-        this.#feed(id.missionId, { kind: "message", text, from: id.role, to: target, taskId: id.taskId });
-        return `Message transmis à ${target}.`;
-      },
-      read: async (id) => {
-        const m = this.#load(id.missionId);
-        const all = m.messages ?? [];
-        const base = m.messagesBase ?? 0;
-        const from = Math.max((m.readCursor?.[id.role] ?? 0) - base, 0);
-        const me = norm(id.role);
-        const mine = all.slice(from).filter((x) => norm(x.from) !== me && (norm(x.to) === me || x.to === "Équipe"));
-        // Consignes de l'utilisateur : chacune remise une fois à chaque agent, même arrivée en cours de route.
-        const notesFrom = m.noteCursor?.[id.role] ?? 0;
-        const notes = m.userNotes.slice(notesFrom).map((n) => `[Utilisateur] ${n}`);
-        this.#update(id.missionId, (x) => {
-          (x.readCursor ??= {})[id.role] = base + all.length;
-          (x.noteCursor ??= {})[id.role] = x.userNotes.length;
-        });
-        const lines = [...mine.map((x) => `[${x.from} → ${x.to}] ${x.text}`), ...notes];
-        return lines.length ? lines.join("\n") : "Aucun nouveau message.";
-      },
-      ask: async (id, question) => {
-        this.#feed(id.missionId, {
-          kind: "message",
-          text: question,
-          from: id.role,
-          to: "Chef d'orchestre",
-          taskId: id.taskId,
-        });
-        // Signal de la mission (l'arrêt de l'orchestre annule la question) ; une question à la fois par mission.
-        const answer = await this.#serialLead(id.missionId, (signal) => {
+    this.#bus = new TeamBus(
+      {
+        status: (id) => this.#busStatus(id),
+        send: async (id, to, text) => {
+          const target = await this.#resolveRecipient(id.missionId, to);
+          this.#update(id.missionId, (m) => {
+            const list = (m.messages ??= []);
+            list.push({ at: new Date().toISOString(), from: id.role, to: target, text });
+            if (list.length > MAX_MESSAGES) {
+              const n = list.length - MAX_MESSAGES;
+              list.splice(0, n);
+              m.messagesBase = (m.messagesBase ?? 0) + n;
+            }
+          });
+          this.#feed(id.missionId, { kind: "message", text, from: id.role, to: target, taskId: id.taskId });
+          return `Message transmis à ${target}.`;
+        },
+        read: async (id) => {
           const m = this.#load(id.missionId);
-          return this.#ask(
-            id.missionId,
-            m.workspacePath ?? "",
-            [
-              "Tu es le chef d'orchestre. Un agent de ton équipe te pose une question pendant son travail.",
-              "Réponds-lui directement, précisément et brièvement.",
-              `# Objectif\n${m.goal}`,
-              m.planSummary ? `# Plan\n${m.planSummary}` : "",
-              m.userNotes.length ? `# Consignes de l'utilisateur\n${m.userNotes.join("\n")}` : "",
-              `# Question de « ${id.role} »\n${question}`,
-            ].join("\n\n"),
-            signal,
-          );
-        });
-        this.#feed(id.missionId, {
-          kind: "message",
-          text: answer,
-          from: "Chef d'orchestre",
-          to: id.role,
-          taskId: id.taskId,
-        });
-        return answer;
+          const all = m.messages ?? [];
+          const base = m.messagesBase ?? 0;
+          const from = Math.max((m.readCursor?.[id.role] ?? 0) - base, 0);
+          const me = norm(id.role);
+          const mine = all.slice(from).filter((x) => norm(x.from) !== me && (norm(x.to) === me || x.to === "Équipe"));
+          // Consignes de l'utilisateur : chacune remise une fois à chaque agent, même arrivée en cours de route.
+          const notesFrom = m.noteCursor?.[id.role] ?? 0;
+          const notes = m.userNotes.slice(notesFrom).map((n) => `[Utilisateur] ${n}`);
+          this.#update(id.missionId, (x) => {
+            (x.readCursor ??= {})[id.role] = base + all.length;
+            (x.noteCursor ??= {})[id.role] = x.userNotes.length;
+          });
+          const lines = [...mine.map((x) => `[${x.from} → ${x.to}] ${x.text}`), ...notes];
+          return lines.length ? lines.join("\n") : "Aucun nouveau message.";
+        },
+        ask: async (id, question) => {
+          this.#feed(id.missionId, {
+            kind: "message",
+            text: question,
+            from: id.role,
+            to: "Chef d'orchestre",
+            taskId: id.taskId,
+          });
+          // Signal de la mission (l'arrêt de l'orchestre annule la question) ; une question à la fois par mission.
+          // L'agent attend la réponse au plus 300 s (délai du client MCP) : file d'attente comprise, la question doit
+          // aboutir avant, sinon le chef travaillerait pour rien.
+          const asked = Date.now();
+          const answer = await this.#serialLead(id.missionId, (signal) => {
+            const m = this.#load(id.missionId);
+            const left = ASK_LEAD_BUDGET_MS - (Date.now() - asked);
+            if (left < 30_000)
+              return Promise.resolve(
+                "Le chef d'orchestre est occupé par d'autres questions : continue avec ton meilleur jugement et signale ton choix dans ton rapport.",
+              );
+            return this.#ask(
+              id.missionId,
+              m.workspacePath ?? "",
+              [
+                "Tu es le chef d'orchestre. Un agent de ton équipe te pose une question pendant son travail.",
+                "Réponds-lui directement, précisément et brièvement.",
+                `# Objectif\n${m.goal}`,
+                m.planSummary ? `# Plan\n${m.planSummary}` : "",
+                m.userNotes.length ? `# Consignes de l'utilisateur\n${m.userNotes.join("\n")}` : "",
+                `# Question de « ${id.role} »\n${question}`,
+              ].join("\n\n"),
+              signal,
+              left,
+            );
+          });
+          this.#feed(id.missionId, {
+            kind: "message",
+            text: answer,
+            from: "Chef d'orchestre",
+            to: id.role,
+            taskId: id.taskId,
+          });
+          return answer;
+        },
       },
-    });
+      () =>
+        // Node de l'utilisateur (présent dès qu'un agent CLI installé par npm l'est) ; sous Node pur, l'interpréteur courant.
+        process.versions.electron ? resolveExecutable("node", svc.probeContext.pathEnv)?.path : process.execPath,
+    );
   }
 
   /** Exécute `fn` après les questions déjà en attente de cette mission, avec le signal d'arrêt de la mission. */
@@ -265,7 +302,7 @@ export class Orchestra {
     const m = JSON.parse(readFileSync(this.#file(missionId), "utf8")) as Meta;
     // Fil en ajout seul (JSONL) ; les anciens orchestres le gardaient dans l'état.
     if (existsSync(this.#feedFile(missionId))) {
-      m.feed = readFileSync(this.#feedFile(missionId), "utf8")
+      m.feed = this.#feedTail(missionId)
         .split("\n")
         .slice(-MAX_FEED_IN_MEMORY - 1)
         .flatMap((l) => {
@@ -286,6 +323,38 @@ export class Orchestra {
     this.#metas.set(missionId, m);
     return m;
   }
+  /**
+   * Fin du fil seulement (le fichier, en ajout seul, peut grossir sans limite). Au-delà de FEED_COMPACT_BYTES, le
+   * fichier est réécrit avec cette seule fin.
+   */
+  #feedTail(missionId: string): string {
+    const path = this.#feedFile(missionId);
+    const size = statSync(path).size;
+    if (size <= FEED_TAIL_BYTES) return readFileSync(path, "utf8");
+    const fd = openSync(path, "r");
+    let tail: string;
+    try {
+      const buf = Buffer.alloc(FEED_TAIL_BYTES);
+      const n = readSync(fd, buf, 0, FEED_TAIL_BYTES, size - FEED_TAIL_BYTES);
+      // Première ligne probablement coupée : ignorée.
+      tail = buf
+        .subarray(0, n)
+        .toString("utf8")
+        .replace(/^[^\n]*\n/, "");
+    } finally {
+      closeSync(fd);
+    }
+    if (size > FEED_COMPACT_BYTES) {
+      try {
+        writeFileSync(`${path}.tmp`, tail, { mode: 0o600 });
+        renameSync(`${path}.tmp`, path);
+      } catch {
+        /* compaction différée au prochain chargement */
+      }
+    }
+    return tail;
+  }
+
   /** Écriture différée et asynchrone de l'état (sans le fil) : jamais de réécriture complète à chaque entrée. */
   #save(m: Meta): void {
     this.#metas.set(m.missionId, m);
@@ -504,7 +573,7 @@ export class Orchestra {
   }
 
   /** Lance (ou relance) la boucle de l'orchestre en arrière-plan. */
-  async #launch(missionId: string, root: string): Promise<void> {
+  async #launch(missionId: string, root: string, abort = new AbortController()): Promise<void> {
     // Bus indisponible (transport refusé) : l'orchestre continue sans messagerie, sans l'annoncer aux agents.
     // Sans bus, l'équipe travaille quand même (transmission par consigne) : l'utilisateur en est informé.
     await this.#bus.start(join(this.#svc.userDataDir, "mcp")).catch((e: unknown) => {
@@ -516,24 +585,26 @@ export class Orchestra {
         from: "Nexus",
       });
     });
-    const abort = new AbortController();
-    this.#live.set(missionId, { abort });
+    if (this.#live.get(missionId)?.abort !== abort) this.#live.set(missionId, { abort });
     void this.#run(missionId, root, abort.signal)
       .catch((e: unknown) => {
         if (this.#closed) return;
         try {
+          // Arrêt demandé : pas d'« erreur » technique (« stopped », « cancelled ») dans le fil, et la phase « arrêté »
+          // déjà annoncée par stop() n'est pas répétée.
+          if (abort.signal.aborted) {
+            if (this.#load(missionId).phase !== "stopped")
+              this.#phase(missionId, "stopped", "Orchestre arrêté par l'utilisateur.");
+            return;
+          }
           this.#feed(missionId, { kind: "error", text: (e as Error).message || "Erreur", from: "Nexus" });
-          this.#phase(
-            missionId,
-            abort.signal.aborted ? "stopped" : "failed",
-            abort.signal.aborted ? "Orchestre arrêté par l'utilisateur." : "L'orchestre s'est arrêté sur une erreur.",
-          );
+          this.#phase(missionId, "failed", "L'orchestre s'est arrêté sur une erreur.");
         } catch {
           /* application en cours de fermeture */
         }
       })
       .finally(() => {
-        this.#live.delete(missionId);
+        if (this.#live.get(missionId)?.abort === abort) this.#live.delete(missionId);
         // Fin de mission : les jetons du bus de l'équipe ne servent plus.
         this.#bus.revokeMission(missionId);
         for (const [taskId, id] of this.#taskIdentity)
@@ -552,9 +623,10 @@ export class Orchestra {
     for (const f of readdirSync(this.#dir)) {
       if (!f.endsWith(".json")) continue;
       const missionId = f.slice(0, -".json".length);
+      // État seul (sans le fil) : le démarrage ne charge pas en mémoire l'historique de tous les orchestres passés.
       let m: Meta;
       try {
-        m = this.#load(missionId);
+        m = this.#metas.get(missionId) ?? (JSON.parse(readFileSync(this.#file(missionId), "utf8")) as Meta);
       } catch {
         continue;
       }
@@ -584,14 +656,23 @@ export class Orchestra {
     if (!core.runs || !core.orchestrator) throw new DomainError("unavailable", "Exécution indisponible");
     if (m.mode !== "autonomous" && (!m.workspacePath || !existsSync(m.workspacePath)))
       throw new DomainError("conflict", "La copie de travail de cet orchestre n'existe plus : démarrez-en un nouveau");
-    for (const t of await core.missions.listTasks(missionId)) {
-      if (t.status !== "cancelled" && t.status !== "failed") continue;
-      await core.missions.transition(t.taskId, "queued", OWNER, { reason: "resume" });
-      await core.missions.transition(t.taskId, "ready", OWNER, { reason: "resume" });
+    // Réservation synchrone : un double clic sur « Relancer » ne démarre jamais deux boucles pour le même orchestre.
+    const abort = new AbortController();
+    this.#live.set(missionId, { abort });
+    try {
+      for (const t of await core.missions.listTasks(missionId)) {
+        if (t.status !== "cancelled" && t.status !== "failed") continue;
+        this.#reviewUnavailable.delete(t.taskId);
+        await core.missions.transition(t.taskId, "queued", OWNER, { reason: "resume" });
+        await core.missions.transition(t.taskId, "ready", OWNER, { reason: "resume" });
+      }
+      await core.missions.setStatus(missionId, "active", OWNER, "resume");
+      this.#feed(missionId, { kind: "info", text: "Orchestre relancé.", from: "Vous" });
+      await this.#launch(missionId, await this.#root(m), abort);
+    } catch (e) {
+      if (this.#live.get(missionId)?.abort === abort) this.#live.delete(missionId);
+      throw e;
     }
-    await core.missions.setStatus(missionId, "active", OWNER, "resume");
-    this.#feed(missionId, { kind: "info", text: "Orchestre relancé.", from: "Vous" });
-    await this.#launch(missionId, await this.#root(m));
   }
 
   async list(projectId: string): Promise<OrchestraSummary[]> {
@@ -675,12 +756,22 @@ export class Orchestra {
   /** Arrête un orchestre. Sans boucle vivante (ex. interrompu par un redémarrage), il est simplement marqué arrêté. */
   stop(missionId: string): void {
     const live = this.#live.get(missionId);
+    // Les exécutions en cours de l'orchestre (y compris une relance de correction) sont annulées tout de suite,
+    // sans attendre que la boucle constate l'arrêt.
+    this.#svc.core.runs?.cancelMission(missionId);
     if (live) {
       live.abort.abort();
       return;
     }
     const m = this.#load(missionId);
     if (LIVE_PHASES.has(m.phase)) this.#phase(missionId, "stopped", "Orchestre arrêté par l'utilisateur.");
+  }
+
+  /** Arrêt d'urgence : tous les orchestres vivants sont arrêtés (aucune nouvelle tâche, aucune synthèse). */
+  stopAll(): string[] {
+    const ids = [...this.#live.keys()];
+    for (const id of ids) this.stop(id);
+    return ids;
   }
 
   async changes(
@@ -713,6 +804,23 @@ export class Orchestra {
       .slice(0, 2000);
   }
 
+  /** Contenu d'un fichier avant (point de départ) et après le travail de l'équipe, pour l'afficher en diff. */
+  async fileDiff(missionId: string, path: string): Promise<{ original: string; modified: string }> {
+    const m = this.#load(missionId);
+    if (!m.branch) throw new DomainError("not_found", "Aucun changement pour cet orchestre");
+    const p = await this.#svc.core.store.prisma.project.findUnique({ where: { id: m.projectId } });
+    if (!p) throw new DomainError("not_found", "Projet introuvable");
+    if (new ProjectWorkspace(p.rootPath, p.protectEnvFiles).isProtected(path))
+      throw new DomainError("policy_denied", "Fichier protégé");
+    const base = (await this.#git(p.rootPath, ["merge-base", "HEAD", m.branch])).out.trim();
+    if (!base) throw new DomainError("not_found", "Aucun changement pour cet orchestre");
+    const show = async (rev: string) => {
+      const r = await this.#git(p.rootPath, ["show", `${rev}:${path}`]);
+      return r.code === 0 ? r.out : "";
+    };
+    return { original: await show(base), modified: await show(m.branch) };
+  }
+
   async merge(missionId: string): Promise<string> {
     const m = this.#load(missionId);
     if (!m.branch || !this.#svc.git)
@@ -726,8 +834,10 @@ export class Orchestra {
     ) {
       throw new DomainError("policy_denied", "Étape annulée");
     }
-    const name = (await this.#git(root, ["config", "user.name"])).out.trim() || "Nexus AI";
-    const email = (await this.#git(root, ["config", "user.email"])).out.trim() || "agents@nexus.invalid";
+    // Identité de l'utilisateur pour le commit d'intégration (et non celle imposée aux commits des agents).
+    const name = (await this.#git(root, ["config", "user.name"], { agentIdentity: false })).out.trim() || "Nexus AI";
+    const email =
+      (await this.#git(root, ["config", "user.email"], { agentIdentity: false })).out.trim() || "agents@nexus.invalid";
     const result = await this.#svc.git.mergeTaskBranch(root, m.branch, {
       approvalFingerprint: plan.fingerprint,
       author: { name, email },
@@ -743,6 +853,27 @@ export class Orchestra {
     this.#feed(missionId, { kind: "info", text: plan.summary, from: "Vous" });
     await this.#cleanupWorkspace(missionId, root);
     return plan.summary;
+  }
+
+  /**
+   * Supprime un orchestre terminé de la liste : son état, son fil, et sa copie de travail avec sa branche (le travail
+   * non intégré est perdu : l'interface le dit avant de confirmer). Refusé pendant qu'il tourne.
+   */
+  async delete(missionId: string): Promise<void> {
+    const m = this.#load(missionId);
+    if (this.#live.has(missionId)) throw new DomainError("conflict", "Arrêtez l'orchestre avant de le supprimer");
+    if (m.workspacePath && this.#svc.git) {
+      const root = await this.#root(m).catch(() => undefined);
+      if (root)
+        await this.#svc.git
+          .removeWorktree(root, m.workspacePath, { force: true, deleteBranch: true })
+          .catch(() => undefined);
+    }
+    this.#svc.setMissionWorkspace(missionId, undefined);
+    await this.#writes;
+    this.#metas.delete(missionId);
+    rmSync(this.#file(missionId), { force: true });
+    rmSync(this.#feedFile(missionId), { force: true });
   }
 
   /**
@@ -829,6 +960,8 @@ export class Orchestra {
     const meta = this.#load(missionId);
     this.#phase(missionId, "planning", "Le chef d'orchestre analyse l'objectif et prépare le plan.");
     const proposal = await orchestrator.planWithSupervisor(missionId, workspace, OWNER, signal);
+    // Arrêté pendant la planification : le plan est forcément incomplet, ce n'est pas une erreur à afficher.
+    if (signal.aborted) throw new Error("stopped");
     if (!proposal.validation.valid || !proposal.validation.plan) {
       const why = proposal.validation.checks
         .filter((c) => !c.ok)
@@ -852,7 +985,10 @@ export class Orchestra {
       if (meta.autonomy === "approve-plan") {
         this.#phase(missionId, "awaiting_approval", "Plan prêt : il attend votre validation.");
         await new Promise<void>((resolve, reject) => {
-          const live = this.#live.get(missionId)!;
+          // Arrêt survenu pendant la préparation du plan : l'événement « abort » est déjà passé, il ne reviendra pas.
+          if (signal.aborted) return reject(new Error("stopped"));
+          const live = this.#live.get(missionId);
+          if (!live) return reject(new Error("stopped"));
           live.approve = resolve;
           signal.addEventListener("abort", () => reject(new Error("stopped")), { once: true });
         });
@@ -932,7 +1068,8 @@ export class Orchestra {
     if (signal.aborted) {
       // Seules les exécutions de CET orchestre sont arrêtées (les autres continuent).
       runs.cancelMission(missionId);
-      this.#phase(missionId, "stopped", "Orchestre arrêté par l'utilisateur.");
+      if (this.#load(missionId).phase !== "stopped")
+        this.#phase(missionId, "stopped", "Orchestre arrêté par l'utilisateur.");
       return;
     }
 
@@ -1026,7 +1163,9 @@ export class Orchestra {
     const { core } = this.#svc;
     const meta = this.#load(missionId);
     const tasks = await core.missions.listTasks(missionId);
-    const failed = tasks.filter((t) => t.status === "failed" && (reassigned.get(t.taskId) ?? 0) < 2);
+    const failed = tasks.filter(
+      (t) => t.status === "failed" && (reassigned.get(t.taskId) ?? 0) < 2 && !this.#reviewUnavailable.has(t.taskId),
+    );
     if (failed.length === 0) return false;
     const mission = await core.missions.get(missionId);
     const members = (await core.store.prisma.agentProfile.findMany({ where: { teamId: mission.teamId } })).filter(
@@ -1128,7 +1267,21 @@ export class Orchestra {
         "n'est pas rempli ou s'il y a un défaut réel ; feedback = consignes précises de correction (ou court commentaire).",
       ].join("\n"),
       signal,
-    ).catch(() => `{"verdict":"changes","feedback":"Revue indisponible : une validation explicite est requise."}`);
+    ).catch(() => undefined);
+    if (signal.aborted) return;
+    if (answer === undefined) {
+      // Le chef n'a pas pu relire (CLI en panne, quota…) : ce n'est pas la faute de l'agent. Pas de correction
+      // demandée, pas de réattribution ; la tâche échoue avec une raison explicite.
+      this.#reviewUnavailable.add(taskId);
+      await core.missions.transition(taskId, "failed", OWNER, { failureCode: "review_unavailable" });
+      this.#feed(missionId, {
+        kind: "error",
+        text: `Revue de « ${task.title} » impossible : le chef d'orchestre ne répond pas. Relancez l'orchestre une fois le chef disponible.`,
+        taskId,
+        from: "Nexus",
+      });
+      return;
+    }
     // Premier objet JSON valide qui porte un verdict (le texte autour, ou d'autres objets, sont ignorés).
     const j = extractJsonObject(answer, (v) => typeof v === "object" && v !== null && "verdict" in v) as
       | { verdict?: unknown; feedback?: unknown }
@@ -1150,13 +1303,18 @@ export class Orchestra {
         from: "Chef d'orchestre",
         to: role,
       });
+      if (signal.aborted) return;
+      const onAbort = () => runs.cancel(taskId);
+      signal.addEventListener("abort", onAbort, { once: true });
       const outcome = await runs
         .execute(taskId, OWNER, {
           resume: true,
           forceReview: true,
           prompt: `Le chef d'orchestre a relu ton travail sur « ${task.title} » et demande des corrections :\n${feedback}\n\nCorrige, puis termine par un court compte rendu.`,
         })
-        .catch((e: unknown) => ({ status: "failed" as const, failureCode: (e as Error).message }));
+        .catch((e: unknown) => ({ status: "failed" as const, failureCode: (e as Error).message }))
+        .finally(() => signal.removeEventListener("abort", onAbort));
+      if (signal.aborted) return;
       if (outcome.status === "failed") {
         this.#feed(missionId, {
           kind: "error",
@@ -1171,7 +1329,7 @@ export class Orchestra {
       await core.missions.transition(taskId, "failed", OWNER, { failureCode: "review_changes_exhausted" });
       this.#feed(missionId, {
         kind: "error",
-        text: `Revue de « ${task.title} » non validée après ${rounds} tour(s) de corrections.`,
+        text: `Revue de « ${task.title} » non validée malgré les corrections demandées.`,
         taskId,
         from: "Nexus",
       });
@@ -1196,7 +1354,13 @@ export class Orchestra {
   }
 
   /** Question au chef (lecture seule) ; renvoie son texte. */
-  async #ask(missionId: string, workspace: string, prompt: string, signal: AbortSignal): Promise<string> {
+  async #ask(
+    missionId: string,
+    workspace: string,
+    prompt: string,
+    signal: AbortSignal,
+    timeoutMs = 10 * 60_000,
+  ): Promise<string> {
     const meta = this.#load(missionId);
     const c = this.#svc.registry.get(meta.leadConnectorId);
     if (!c) throw new DomainError("unavailable", `Connecteur ${meta.leadConnectorId} indisponible`);
@@ -1212,7 +1376,7 @@ export class Orchestra {
         prompt: `${prompt}\n\n${this.#langLine()}`,
         contextRefs: [],
         permissionsPolicyId: "read-only",
-        timeoutMs: 10 * 60_000,
+        timeoutMs,
       },
       signal,
     )) {
@@ -1237,21 +1401,20 @@ export class Orchestra {
     return parts.join("\n").slice(-3000);
   }
 
-  async #git(cwd: string, args: string[]): Promise<{ code: number | null; out: string }> {
+  /** `agentIdentity` (défaut) : commits des agents signés « Nexus AI » ; faux pour lire l'identité de l'utilisateur. */
+  async #git(
+    cwd: string,
+    args: string[],
+    opts: { agentIdentity?: boolean } = {},
+  ): Promise<{ code: number | null; out: string }> {
     const git = locateGit(this.#svc.probeContext.pathEnv);
     if (!git) return { code: null, out: "" };
     let out = "";
+    const identity =
+      opts.agentIdentity === false ? [] : ["-c", "user.name=Nexus AI", "-c", "user.email=agents@nexus.invalid"];
     const r = await runProcess({
       file: git,
-      args: [
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "user.name=Nexus AI",
-        "-c",
-        "user.email=agents@nexus.invalid",
-        ...args,
-      ],
+      args: ["-c", "core.hooksPath=/dev/null", ...identity, ...args],
       cwd,
       env: { HOME: this.#svc.homeDir, PATH: this.#svc.probeContext.pathEnv, LANG: "C.UTF-8", GIT_TERMINAL_PROMPT: "0" },
       timeoutMs: 60_000,

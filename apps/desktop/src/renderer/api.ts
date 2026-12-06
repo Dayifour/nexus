@@ -69,14 +69,6 @@ function asPushEvent(raw: unknown): IpcPushEvent | undefined {
   if (e.type === "orchestra" && typeof e.missionId === "string" && e.entry && typeof e.entry === "object") {
     return raw as IpcPushEvent;
   }
-  if (
-    e.type === "deploy-log" &&
-    typeof e.projectId === "string" &&
-    typeof e.stepId === "string" &&
-    typeof e.line === "string"
-  ) {
-    return raw as IpcPushEvent;
-  }
   if (e.type === "sandbox-denied" && typeof e.target === "string" && typeof e.reason === "string") {
     return raw as IpcPushEvent;
   }

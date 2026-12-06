@@ -7,6 +7,9 @@ import { done, failed, pending } from "./util.ts";
 interface GitState {
   projectId?: string;
   status: Res<GitStatus>;
+  /** Message de commit en cours de saisie (survit au changement de vue de la barre latérale). */
+  commitDraft: string;
+  setCommitDraft(text: string): void;
   reset(projectId: string | undefined): void;
   refresh(): Promise<void>;
   commit(message: string): Promise<{ commit: string; branch: string }>;
@@ -16,8 +19,12 @@ interface GitState {
 export const useGitStore = create<GitState>()((set, get) => ({
   projectId: undefined,
   status: { loading: false },
+  commitDraft: "",
+  setCommitDraft(text) {
+    set({ commitDraft: text });
+  },
   reset(projectId) {
-    set({ projectId, status: { loading: false } });
+    set({ projectId, status: { loading: false }, commitDraft: "" });
   },
   async refresh() {
     const projectId = get().projectId;

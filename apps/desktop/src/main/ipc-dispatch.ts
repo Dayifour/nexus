@@ -30,6 +30,8 @@ export type DispatchLog = (entry: {
   requestId: string | null;
   channel: string | null;
   outcome: "ok" | IpcErrorCode;
+  /** Erreur interne : cause réelle (journal local seulement, jamais envoyée au renderer). */
+  error?: unknown;
 }) => void;
 
 const fail = (requestId: string, code: IpcErrorCode, message: string): IpcResult<never> => ({
@@ -73,7 +75,7 @@ export async function dispatchIpc(
     const response = spec.response.safeParse(data);
     if (!response.success) {
       // Une réponse non conforme est un bug du main : on ne l'envoie pas (pas de fuite de champ inattendu).
-      log({ requestId, channel, outcome: "internal_error" });
+      log({ requestId, channel, outcome: "internal_error", error: response.error });
       return fail(requestId, "internal_error", "Internal error");
     }
     log({ requestId, channel, outcome: "ok" });
@@ -83,7 +85,7 @@ export async function dispatchIpc(
       log({ requestId, channel, outcome: e.code });
       return fail(requestId, e.code, e.message.slice(0, 2000));
     }
-    log({ requestId, channel, outcome: "internal_error" });
+    log({ requestId, channel, outcome: "internal_error", error: e });
     return fail(requestId, "internal_error", "Internal error");
   }
 }

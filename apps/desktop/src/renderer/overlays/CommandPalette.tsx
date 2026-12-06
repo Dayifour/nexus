@@ -100,6 +100,8 @@ export function QuickOpen() {
   useEffect(() => {
     if (!open || !projectId || !query.trim()) {
       setHits([]);
+      setLoading(false);
+      setFailed(false);
       return;
     }
     if (query.startsWith(">")) return;

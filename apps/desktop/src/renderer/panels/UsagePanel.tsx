@@ -1,5 +1,6 @@
 // Consommation des agents (jetons, coût indicatif, quotas d'abonnement) : « indisponible » quand la donnée n'est pas
 // connue, jamais de chiffre inventé.
+import { fmtDateTime, fmtNumber } from "../lib/format.ts";
 import { ChartNoAxesColumn, Gauge, RefreshCw } from "lucide-react";
 import { useEffect } from "react";
 import { useT, useTd } from "../i18n/index.ts";
@@ -50,13 +51,13 @@ export function UsagePanel(_props: PanelProps) {
               <div className="stat">
                 <span className="stat-label">{t("consumption.inputTokens")}</span>
                 <span className="stat-value">
-                  {u.source === "unavailable" ? t("common.unavailable") : u.inputTokens.toLocaleString()}
+                  {u.source === "unavailable" ? t("common.unavailable") : fmtNumber(u.inputTokens)}
                 </span>
               </div>
               <div className="stat">
                 <span className="stat-label">{t("consumption.outputTokens")}</span>
                 <span className="stat-value">
-                  {u.source === "unavailable" ? t("common.unavailable") : u.outputTokens.toLocaleString()}
+                  {u.source === "unavailable" ? t("common.unavailable") : fmtNumber(u.outputTokens)}
                 </span>
               </div>
               <div className="stat">
@@ -85,7 +86,7 @@ export function UsagePanel(_props: PanelProps) {
               {u.quotas.map((q) => (
                 <li
                   key={`${q.connectorId}-${q.label}`}
-                  className="subcard flex flex-wrap items-center gap-2 text-[12.5px]"
+                  className="subcard flex flex-wrap items-center gap-2 text-[13px]"
                 >
                   <span title={q.connectorId}>{agentName(q.connectorId)}</span>
                   <span className="text-fg-muted flex-1">{q.label}</span>
@@ -93,12 +94,12 @@ export function UsagePanel(_props: PanelProps) {
                     <span>
                       {q.snapshot.unit === "percent"
                         ? `${Math.round(q.snapshot.consumed)} %`
-                        : `${q.snapshot.consumed.toLocaleString()} ${q.snapshot.unit ?? ""}`}
+                        : `${fmtNumber(q.snapshot.consumed)} ${q.snapshot.unit ?? ""}`}
                     </span>
                   )}
                   {q.snapshot.windowEnd && (
                     <span className="text-fg-subtle">
-                      {t("quota.resets", { when: new Date(q.snapshot.windowEnd).toLocaleString() })}
+                      {t("quota.resets", { when: fmtDateTime(q.snapshot.windowEnd) })}
                     </span>
                   )}
                   {q.snapshot.caveat && <InfoTip text={q.snapshot.caveat} />}

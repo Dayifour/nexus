@@ -1,60 +1,60 @@
 // Registre unique des commandes : la palette (Ctrl+Maj+P), les raccourcis clavier et les menus puisent ici.
 import {
+  Archive,
   ArrowLeftToLine,
-  Orbit,
-  CircleStop,
-  GitCommitHorizontal,
-  GitPullRequest,
-  ChevronsUp,
-  LayoutTemplate,
-  ScrollText,
-  Trash2,
-  ChevronsDownUp,
-  LocateFixed,
   ArrowRightLeft,
   ArrowRightToLine,
   ChevronLeft,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUp,
+  CircleStop,
   ClipboardPaste,
-  Copy,
-  Eraser,
-  FilePlus2,
-  Keyboard,
-  Maximize,
-  SaveAll,
-  Undo2,
-  Bot,
   Columns2,
   Command as CommandIcon,
+  Copy,
+  Cpu,
+  Eraser,
   FilePlus,
+  FilePlus2,
+  Files,
   FileSearch,
   FolderOpen,
   FolderPlus,
+  Gauge,
   GitBranch,
+  GitCommitHorizontal,
+  GitPullRequest,
+  Keyboard,
   Languages,
   LayoutPanelLeft,
-  CloudUpload,
-  Gauge,
+  LayoutTemplate,
+  LocateFixed,
+  LogOut,
+  Maximize,
   Maximize2,
+  Monitor,
   Moon,
+  Network,
   OctagonX,
   PanelBottom,
   PanelLeft,
   RefreshCw,
   Save,
+  SaveAll,
+  ScrollText,
   Search,
   Settings,
   SquareTerminal,
   Sun,
-  Monitor,
+  Trash2,
+  type LucideIcon,
+  Undo2,
   Upload,
   X,
-  Archive,
-  LogOut,
-  Files,
-  type LucideIcon,
 } from "lucide-react";
 import type { TKey } from "../i18n/index.ts";
+import { toast } from "sonner";
 import { useAppStore } from "../stores/app.ts";
 import { useFilesStore } from "../stores/files.ts";
 import { useGitStore } from "../stores/git.ts";
@@ -66,6 +66,7 @@ import { terminalControls, type TerminalControls } from "../stores/terminals.ts"
 import { isMac } from "./shortcuts.ts";
 import {
   activePanel,
+  getDock,
   closeActive,
   closeGroupPanels,
   cycleInGroup,
@@ -88,6 +89,7 @@ import {
 } from "../workbench/dock.ts";
 import {
   emergencyStop,
+  errorText,
   exportProject,
   importArchive,
   newUntitledFile,
@@ -132,7 +134,9 @@ function activeSession() {
 function activeTerminal(): TerminalControls | undefined {
   const id = activePanel()?.id;
   if (id && terminalControls.has(`${id}#panel`)) return terminalControls.get(`${id}#panel`);
-  return [...terminalControls.entries()].filter(([k]) => k.endsWith("#panel")).pop()?.[1];
+  // Sinon : le terminal visible (onglet actif du panneau bas), jamais un terminal masqué.
+  const visible = getDock()?.panels.find((p) => p.api.component === "terminal" && p.api.isVisible);
+  return visible ? terminalControls.get(`${visible.id}#panel`) : undefined;
 }
 
 /** Raccourcis natifs de l'éditeur Monaco, listés pour information (jamais interceptés par Nexus). */
@@ -183,7 +187,7 @@ export const COMMANDS: CommandDef[] = [
     icon: FolderOpen,
     shortcut: "mod+o",
     global: true,
-    run: () => openFolderDialog(),
+    run: async () => void (await openFolderDialog()),
   },
   {
     id: "importArchive",
@@ -213,7 +217,7 @@ export const COMMANDS: CommandDef[] = [
     id: "orchestra.new",
     title: "orch.launchCmd",
     category: "cat.agents",
-    icon: Orbit,
+    icon: Network,
     global: true,
     needsProject: true,
     run: () => app().setOrchestraDialogOpen(true),
@@ -222,7 +226,7 @@ export const COMMANDS: CommandDef[] = [
     id: "view.orchestra",
     title: "orch.showView",
     category: "cat.view",
-    icon: Orbit,
+    icon: Network,
     needsProject: true,
     run: () => useAppStore.setState({ sidebarView: "orchestra", sidebarVisible: true }),
   },
@@ -230,7 +234,7 @@ export const COMMANDS: CommandDef[] = [
     id: "newSession",
     title: "cmd.newSession",
     category: "cat.agents",
-    icon: Bot,
+    icon: Cpu,
     shortcut: "mod+shift+n",
     global: true,
     needsProject: true,
@@ -342,7 +346,7 @@ export const COMMANDS: CommandDef[] = [
     id: "view.agents",
     title: "cmd.viewAgents",
     category: "cat.view",
-    icon: Bot,
+    icon: Cpu,
     shortcut: "mod+shift+d",
     global: true,
     needsProject: true,
@@ -419,7 +423,7 @@ export const COMMANDS: CommandDef[] = [
     id: "panel.agentOutput",
     title: "cmd.showAgentOutput",
     category: "cat.view",
-    icon: Bot,
+    icon: Cpu,
     needsProject: true,
     run: () => openBottomView("agentOutput"),
   },
@@ -695,14 +699,6 @@ export const COMMANDS: CommandDef[] = [
     run: () => useGitStore.getState().refresh(),
   },
   {
-    id: "view.deployment",
-    title: "cmd.deployment",
-    category: "cat.advanced",
-    icon: CloudUpload,
-    needsProject: true,
-    run: () => openView("deployment"),
-  },
-  {
     id: "view.usage",
     title: "cmd.usage",
     category: "cat.advanced",
@@ -790,5 +786,14 @@ export function availableCommands(): CommandDef[] {
 export function runCommand(id: string): void {
   const cmd = COMMANDS.find((c) => c.id === id);
   if (!cmd || (cmd.needsProject && !hasProject())) return;
-  void Promise.resolve(cmd.run()).catch(() => {});
+  executeCommand(cmd);
+}
+
+/** Exécute une commande ; un échec est toujours montré à l'utilisateur (jamais avalé en silence). */
+export function executeCommand(cmd: CommandDef): void {
+  try {
+    void Promise.resolve(cmd.run()).catch((e: unknown) => toast.error(errorText(e)));
+  } catch (e) {
+    toast.error(errorText(e));
+  }
 }

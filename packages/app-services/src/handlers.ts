@@ -9,14 +9,13 @@ import {
 } from "@nexus/contracts";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createPayloadRedactor, DomainError, exportProject, importProject, OWNER } from "@nexus/core";
-import { isGitError } from "@nexus/git";
+import { isGitError, type DiffResult } from "@nexus/git";
 import { isGitHubError } from "@nexus/github";
 import { sandboxUsable } from "@nexus/sandbox";
 import { describeQuota, UsageLedger } from "@nexus/usage";
 import { ProjectFiles } from "./files.ts";
 import type { AppServices } from "./services.ts";
 import { createWorkspaceHandlers } from "./workspace-handlers.ts";
-import { createDeployHandlers } from "./deploy-handlers.ts";
 import { localizeMessage } from "./messages.ts";
 
 export type AppHandlers = {
@@ -37,6 +36,11 @@ async function guard<T>(fn: () => Promise<T> | T): Promise<T> {
     return await fn();
   } catch (e) {
     if (e instanceof DomainError) throw new ExposedError(e.code, e.message);
+    if (isGitError(e) && e.code === "MAIN_WORKTREE_DIRTY")
+      throw new ExposedError(
+        "conflict",
+        "Le projet a des modifications non commitées : commitez-les ou mettez-les de côté, puis intégrez à nouveau",
+      );
     if (isGitError(e)) throw new ExposedError("conflict", `Git : ${e.message}`);
     // Erreurs des brokers distants : messages déjà bornés et expurgés par leurs packages.
     if (isGitHubError(e)) throw new ExposedError("policy_denied", `GitHub : ${e.message}`);
@@ -50,6 +54,21 @@ async function guard<T>(fn: () => Promise<T> | T): Promise<T> {
     if (code === "ENOSPC") throw new ExposedError("unavailable", "Disque plein");
     throw e;
   }
+}
+
+/** Diff d'une tâche au format de l'interface (secrets détectés masqués, jamais la valeur). */
+function diffResult(d: DiffResult) {
+  return {
+    files: d.files.map((f) => ({ path: f.path, status: f.status })),
+    unified: d.unified,
+    truncated: d.truncated,
+    secretFindings: d.secrets.map((s) => ({
+      file: s.file,
+      ...(s.line > 0 && { line: s.line }),
+      kind: String(s.rule),
+      masked: s.masked,
+    })),
+  };
 }
 
 export function createAppHandlers(
@@ -68,9 +87,42 @@ export function createAppHandlers(
     return svc.vault;
   };
   const projectOfMission = async (missionId: string) => (await core.missions.get(missionId)).projectId;
+  /** Intègre la branche d'une session (copie isolée) dans le projet, après confirmation native ; puis la nettoie. */
+  const integrateTaskWork = async (taskId: string, missionId: string, title: string): Promise<void> => {
+    if (!svc.git) return;
+    const project = await core.projects.get(await projectOfMission(missionId));
+    if (!project.isGitRepository) return;
+    const branch = `nexus/task-${taskId}`;
+    const worktree = (await svc.git.listTaskWorktrees(project.rootPath)).find((w) => w.branch === branch);
+    if (!worktree) return; // mode autonome : travail déjà dans le projet
+    if (!(await svc.git.status(worktree.path)).clean)
+      await svc.git.commitAll(worktree.path, `Nexus : travail de la tâche « ${title} »`, {
+        name: "Nexus Agent",
+        email: "agent@nexus.invalid",
+      });
+    const plan = await svc.git.planMerge(project.rootPath, branch);
+    if (svc.dialogs.confirm && !(await svc.dialogs.confirm("Intégrer les changements de la session ?", plan.summary)))
+      throw new ExposedError("policy_denied", "Étape annulée");
+    const author = (await svc.git.userIdentity(project.rootPath)) ?? {
+      name: "Nexus AI",
+      email: "agents@nexus.invalid",
+    };
+    const result = await svc.git.mergeTaskBranch(project.rootPath, branch, {
+      approvalFingerprint: plan.fingerprint,
+      author,
+      message: `Session : ${title.split("\n")[0]!.slice(0, 60)}\n\nNexus-Task: ${taskId}`,
+    });
+    if (result.status === "conflict")
+      throw new ExposedError(
+        "conflict",
+        `Intégration impossible : conflits dans ${result.files.slice(0, 10).join(", ")}${result.files.length > 10 ? "…" : ""}`,
+      );
+    // Copie et branche supprimées (sans --force : s'il reste quelque chose, Git refuse et rien n'est perdu).
+    await svc.git.removeWorktree(project.rootPath, worktree.path, { deleteBranch: true }).catch(() => undefined);
+  };
+
   const handlers: AppHandlers = {
     ...createWorkspaceHandlers(svc, (code, message) => new ExposedError(code, message), guard),
-    ...createDeployHandlers(svc, (code, message) => new ExposedError(code, message), guard),
     "app.info": () => ({ ...appInfo, contractsVersion: CONTRACTS_VERSION }),
     "app.capabilities": () => ({
       platform: appInfo.platform,
@@ -86,7 +138,12 @@ export function createAppHandlers(
     }),
     "app.emergencyStop": () =>
       guard(async () => {
+        // Orchestres d'abord : sinon leur boucle lancerait les tâches suivantes dès l'annulation des runs.
+        svc.orchestra.stopAll();
+        svc.abortBackground();
         const cancelledTaskIds = core.runs?.emergencyStop() ?? [];
+        // Agents en mode Terminal (TUI dans un PTY) : arrêtés aussi.
+        for (const id of svc.interactive.stopAll()) if (!cancelledTaskIds.includes(id)) cancelledTaskIds.push(id);
         return { cancelledTaskIds };
       }),
 
@@ -140,13 +197,24 @@ export function createAppHandlers(
       }),
     "tasks.review": (req) =>
       guard(async () => {
-        if (req.decision === "approve")
+        const task = await core.missions.getTask(req.taskId);
+        if (task.status !== "waiting_review") throw new ExposedError("conflict", "Cette session n'attend pas de revue");
+        if (req.decision === "approve") {
+          // Accepter = intégrer le travail de la copie isolée dans le projet (confirmé par une boîte native), puis
+          // supprimer la copie. En mode autonome, l'agent a déjà écrit dans le projet : rien à intégrer.
+          await integrateTaskWork(task.taskId, task.missionId, task.title);
           await core.missions.transition(req.taskId, "completed", OWNER, { reason: "review_approved" });
-        else
-          await core.missions.transition(req.taskId, "failed", OWNER, {
-            failureCode: "changes_requested",
-            reason: "review_changes_requested",
-          });
+          return core.missions.getTask(req.taskId);
+        }
+        if (req.feedback && core.runs) {
+          // Demande de changements : l'agent reprend sa session avec la consigne (même copie de travail).
+          core.runs.execute(req.taskId, OWNER, { resume: true, prompt: req.feedback }).catch(() => undefined);
+          return core.missions.getTask(req.taskId);
+        }
+        await core.missions.transition(req.taskId, "failed", OWNER, {
+          failureCode: "changes_requested",
+          reason: "review_changes_requested",
+        });
         return core.missions.getTask(req.taskId);
       }),
     "tasks.events": (req) =>
@@ -177,10 +245,24 @@ export function createAppHandlers(
         if (!svc.git) throw new ExposedError("unavailable", "Git introuvable");
         const task = await core.missions.getTask(req.taskId);
         const project = await core.projects.get(await projectOfMission(task.missionId));
+        if (!project.isGitRepository)
+          throw new ExposedError("unavailable", "Le suivi des changements exige un dépôt Git");
         const worktree = (await svc.git.listTaskWorktrees(project.rootPath)).find(
           (w) => w.branch === `nexus/task-${req.taskId}`,
         );
-        if (!worktree) throw new ExposedError("not_found", "Aucun worktree pour cette tâche");
+        if (!worktree) {
+          // Mode autonome : pas de copie isolée, le diff part de la photographie prise au lancement de la tâche.
+          const name = `task-${req.taskId}`;
+          if (!(await svc.git.snapshotCommit(project.rootPath, name))) {
+            if (task.status === "completed")
+              throw new ExposedError("not_found", "Changements intégrés au projet (voir l'historique Git)");
+            throw new ExposedError(
+              "not_found",
+              "Changements indisponibles pour cette session (lancée avant leur suivi)",
+            );
+          }
+          return diffResult(await svc.git.diffSinceSnapshot(project.rootPath, name));
+        }
         // Le travail de l'agent (fichiers nouveaux compris) est commité sur la branche de la tâche, puis comparé à la
         // branche du projet : la revue voit exactement ce qui serait fusionné. Le dépôt principal n'est pas touché.
         const st = await svc.git.status(worktree.path);
@@ -190,19 +272,19 @@ export function createAppHandlers(
             email: "agent@nexus.invalid",
           });
         }
-        const base = (await svc.git.currentBranch(project.rootPath)) ?? "HEAD";
-        const d = await svc.git.diff(worktree.path, { base, head: `nexus/task-${req.taskId}` });
-        return {
-          files: d.files.map((f) => ({ path: f.path, status: f.status })),
-          unified: d.unified,
-          truncated: d.truncated,
-          secretFindings: d.secrets.map((s) => ({
-            file: s.file,
-            ...(s.line > 0 && { line: s.line }),
-            kind: String(s.rule),
-            masked: s.masked,
-          })),
-        };
+        // HEAD détachée : la base est l'empreinte du commit du projet (« HEAD » désignerait, dans le worktree, la
+        // branche de la tâche elle-même et le diff serait vide).
+        const base = (await svc.git.currentBranch(project.rootPath)) ?? (await svc.git.headCommit(project.rootPath));
+        return diffResult(await svc.git.diff(worktree.path, { base, head: `nexus/task-${req.taskId}` }));
+      }),
+
+    "tasks.conversation": (req) =>
+      guard(async () => {
+        const task = await core.missions.getTask(req.taskId);
+        const agent = task.assignedAgentId
+          ? await core.store.prisma.agentProfile.findUnique({ where: { id: task.assignedAgentId } })
+          : null;
+        return svc.interactive.conversation(req.taskId, agent?.connectorId ?? "");
       }),
 
     "secrets.list": () => guard(() => vault().list()),
@@ -228,42 +310,17 @@ export function createAppHandlers(
         if (!project.isGitRepository)
           return { available: false, files: [], reason: "le projet n'est pas un dépôt Git" };
         const s = await svc.git.status(project.rootPath);
+        const r = await svc.git
+          .remoteInfo(project.rootPath)
+          .catch(() => ({}) as { remote?: string; defaultBranch?: string });
         return {
           available: true,
           ...(s.branch && { branch: s.branch }),
+          ...(r.remote && { remote: r.remote }),
+          ...(r.defaultBranch && { defaultBranch: r.defaultBranch }),
           files: s.entries.slice(0, 2000).map((e) => ({ path: e.path, status: `${e.index}${e.worktree}` })),
         };
       }),
-
-    "voice.status": () => ({ state: svc.voice.state, engines: svc.voice.engines.map((e) => e.status()) }),
-    "voice.arm": () => ({ windowMs: svc.voice.arm() }),
-    "voice.transcribe": (req) =>
-      guard(async () => {
-        try {
-          return {
-            text: await svc.voice.transcribe(
-              req.engineId,
-              req.language,
-              req.mimeType,
-              Buffer.from(req.audioBase64, "base64"),
-            ),
-          };
-        } catch (e) {
-          throw new ExposedError("unavailable", `Transcription impossible : ${(e as Error).message}`.slice(0, 500));
-        }
-      }),
-    "voice.commit": (req) =>
-      guard(() => {
-        try {
-          return { text: svc.voice.commit(req.editedText) };
-        } catch (e) {
-          throw new ExposedError("conflict", (e as Error).message);
-        }
-      }),
-    "voice.discard": () => {
-      svc.voice.discard();
-      return { ok: true as const };
-    },
 
     "usage.summary": (req) =>
       guard(async () => {
@@ -310,7 +367,12 @@ export function createAppHandlers(
             ...(q.windowEnd && { windowEnd: q.windowEnd }),
             ...(q.caveat && { caveat: q.caveat }),
           };
-          return { connectorId: q.connectorId, snapshot, label: describeQuota(snapshot).labelFr };
+          const d = describeQuota(snapshot);
+          return {
+            connectorId: q.connectorId,
+            snapshot,
+            label: svc.settings.get().language === "en" ? d.labelEn : d.labelFr,
+          };
         });
         return {
           projectId: req.projectId,
@@ -319,7 +381,10 @@ export function createAppHandlers(
           source,
           ...(bucket.cost.indicativeUsd > 0 && {
             indicativeUsd: bucket.cost.indicativeUsd,
-            caveat: "Coût indicatif calculé par le CLI ; pas une facturation",
+            caveat: localizeMessage(
+              "Coût indicatif calculé par le CLI ; pas une facturation",
+              svc.settings.get().language,
+            ),
           }),
           quotas,
         };

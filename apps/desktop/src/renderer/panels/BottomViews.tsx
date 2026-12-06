@@ -1,8 +1,9 @@
 // Onglets du panneau bas autres que les terminaux :
 // - « Sortie de l'agent » : flux brut de la session choisie (texte, erreurs, outils), comme le panneau Sortie de VS Code ;
 // - « Journal » : événements de l'application et erreurs affichées, filtrables.
-import { Bot, Eraser, ScrollText } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { fmtTimeSeconds } from "../lib/format.ts";
+import { Cpu, Eraser, ScrollText } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useT, useTd } from "../i18n/index.ts";
 import { useLogStore } from "../stores/log.ts";
 import { useRunsStore, type RunEntry } from "../stores/runs.ts";
@@ -35,6 +36,24 @@ function lineOf(
   }
 }
 
+/** Défilement automatique vers la dernière ligne, seulement si l'utilisateur est déjà en bas (relecture possible). */
+function useStickToBottom(ref: RefObject<HTMLElement | null>, dep: unknown): void {
+  const atBottom = useRef(true);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const onScroll = () => {
+      atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
+    };
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [ref]);
+  useEffect(() => {
+    const el = ref.current;
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight;
+  }, [ref, dep]);
+}
+
 export function AgentOutputPanel(_props: PanelProps) {
   const t = useT();
   const td = useTd();
@@ -53,10 +72,7 @@ export function AgentOutputPanel(_props: PanelProps) {
   useEffect(() => {
     if (taskId && !useRunsStore.getState().runs[taskId]) void loadRun(taskId);
   }, [taskId, loadRun]);
-  useEffect(() => {
-    const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [entries]);
+  useStickToBottom(scroller, entries);
 
   const lines = useMemo(() => entries.map((e) => ({ key: e.key, line: lineOf(e.event, t) })), [entries, t]);
 
@@ -77,7 +93,7 @@ export function AgentOutputPanel(_props: PanelProps) {
         </select>
       </div>
       {!taskId ? (
-        <EmptyState icon={<Bot size={24} />} title={t("bottom.noSession")} />
+        <EmptyState icon={<Cpu size={24} />} title={t("bottom.noSession")} />
       ) : lines.length === 0 ? (
         <p className="px-4 py-3 text-[12px] text-fg-subtle">{t("bottom.noOutput")}</p>
       ) : (
@@ -114,10 +130,7 @@ export function LogPanel(_props: PanelProps) {
         (!q || `${e.source} ${e.text}`.toLowerCase().includes(q)),
     );
   }, [entries, level, filter]);
-  useEffect(() => {
-    const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [shown.length]);
+  useStickToBottom(scroller, shown.length);
 
   return (
     <div className="panel-fill bottom-view" data-testid="log-panel">
@@ -155,7 +168,7 @@ export function LogPanel(_props: PanelProps) {
         <div ref={scroller} className="scroll-area log-lines" role="log">
           {shown.map((e) => (
             <div key={e.id} className={cx("log-line", `log-${e.level}`)}>
-              <span className="log-time">{new Date(e.at).toLocaleTimeString()}</span>
+              <span className="log-time">{fmtTimeSeconds(e.at)}</span>
               <span className="log-source">{e.source}</span>
               <span className="log-text">{e.text}</span>
             </div>

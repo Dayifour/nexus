@@ -1,16 +1,19 @@
 // Fenêtre d'IDE : barre de titre, barre d'activité, barre latérale redimensionnable et repliable, plan de travail
 // ancrable (dockview) et barre d'état.
+import { Logo } from "../ui/Logo.tsx";
+import { ErrorBoundary } from "../ui/ErrorBoundary.tsx";
 import * as DM from "@radix-ui/react-dropdown-menu";
 import {
-  Bot,
+  Archive,
   ChevronDown,
+  Cpu,
+  Eye,
   Files,
-  CloudUpload,
   FolderOpen,
-  Orbit,
   Gauge,
   GitBranch,
   LogOut,
+  Network,
   OctagonX,
   PanelBottom,
   PanelLeft,
@@ -20,8 +23,6 @@ import {
   Shield,
   ShieldAlert,
   Upload,
-  Archive,
-  Eye,
 } from "lucide-react";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { toast } from "sonner";
@@ -31,13 +32,13 @@ import { emergencyStop, exportProject, importArchive, openFolderDialog, openProj
 import { runCommand } from "../lib/commands.ts";
 import { useChordState } from "../lib/keybindings.ts";
 import { formatShortcut } from "../lib/shortcuts.ts";
-import { formatQuota, quotaTone } from "../lib/quota.ts";
+import { formatQuota, quotaStatusLabel, quotaTone } from "../lib/quota.ts";
 import { useAppStore, type SidebarView } from "../stores/app.ts";
 import { useFilesStore } from "../stores/files.ts";
 import { useGitStore } from "../stores/git.ts";
 import { useOrchestraStore } from "../stores/orchestra.ts";
 import { useProjectStore } from "../stores/project.ts";
-import { ACTIVE_STATUSES, useSessionsStore } from "../stores/sessions.ts";
+import { ACTIVE_STATUSES, shownLive, useSessionsStore } from "../stores/sessions.ts";
 import { useTerminalsStore } from "../stores/terminals.ts";
 import { Kbd, Tip, cx } from "../ui/primitives.tsx";
 import { AgentsView } from "../sidebar/AgentsView.tsx";
@@ -55,11 +56,11 @@ const VIEWS: Array<{
   label: "view.orchestra" | "view.explorer" | "view.search" | "view.scm" | "view.agents";
   shortcut?: string;
 }> = [
-  { id: "orchestra", icon: Orbit, label: "view.orchestra" },
+  { id: "orchestra", icon: Network, label: "view.orchestra" },
   { id: "explorer", icon: Files, label: "view.explorer", shortcut: "mod+shift+e" },
   { id: "search", icon: Search, label: "view.search", shortcut: "mod+shift+f" },
   { id: "scm", icon: GitBranch, label: "view.scm", shortcut: "mod+shift+g" },
-  { id: "agents", icon: Bot, label: "view.agents", shortcut: "mod+shift+d" },
+  { id: "agents", icon: Cpu, label: "view.agents", shortcut: "mod+shift+d" },
 ];
 
 function TitleBar() {
@@ -72,9 +73,7 @@ function TitleBar() {
   return (
     <header className="titlebar">
       <div className="titlebar-left">
-        <div className="logo-mark logo-sm" aria-hidden>
-          N
-        </div>
+        <Logo size={22} />
         <DM.Root>
           <DM.Trigger asChild>
             <button type="button" className="project-switcher" aria-label={t("title.projectMenu")}>
@@ -102,7 +101,7 @@ function TitleBar() {
                       <DM.Item
                         key={r.projectId}
                         className="menu-item"
-                        onSelect={() => useProjectStore.getState().openProject(r)}
+                        onSelect={() => void openProjectPath(r.rootPath)}
                       >
                         <span className="recent-avatar recent-avatar-sm" aria-hidden>
                           {r.name.slice(0, 1).toUpperCase()}
@@ -144,7 +143,7 @@ function TitleBar() {
             className="btn btn-secondary btn-sm orch-title-btn"
             onClick={() => useAppStore.getState().setOrchestraDialogOpen(true)}
           >
-            <Orbit size={14} aria-hidden /> {t("title.orchestra")}
+            <Network size={14} aria-hidden /> {t("title.orchestra")}
           </button>
         </Tip>
         <Tip label={t("cmd.newSession")} shortcut="mod+shift+n">
@@ -196,10 +195,18 @@ function ActivityBar() {
   const visible = useAppStore((s) => s.sidebarVisible);
   const showView = useAppStore((s) => s.showView);
   const changes = useGitStore((s) => s.status.data?.files.length ?? 0);
-  const running = useSessionsStore((s) => s.list.data?.filter((x) => ACTIVE_STATUSES.has(x.status)).length ?? 0);
-  const review = useSessionsStore((s) => s.list.data?.filter((x) => x.status === "waiting_review").length ?? 0);
-  const waiting = useSessionsStore((s) => Object.values(s.live).filter((x) => x === "needs_input").length);
-  const badges: Partial<Record<SidebarView, number>> = { scm: changes, agents: running + review + waiting };
+  // Sessions qui demandent de l'attention, chacune comptée une seule fois : en cours, à relire ou en attente de réponse.
+  const attention = useSessionsStore(
+    (s) =>
+      s.list.data?.filter(
+        (x) =>
+          ACTIVE_STATUSES.has(x.status) ||
+          x.status === "waiting_review" ||
+          shownLive(x.status, s.live[x.taskId]) === "needs_input",
+      ).length ?? 0,
+  );
+  const running = useSessionsStore((s) => s.list.data?.some((x) => ACTIVE_STATUSES.has(x.status)) ?? false);
+  const badges: Partial<Record<SidebarView, number>> = { scm: changes, agents: attention };
   return (
     <nav className="activitybar" aria-label={t("activity.label")}>
       {VIEWS.map(({ id, icon: Icon, label, shortcut }) => (
@@ -213,7 +220,7 @@ function ActivityBar() {
           >
             <Icon size={20} strokeWidth={1.6} />
             {badges[id] ? (
-              <span className={cx("activity-badge", id === "agents" && running > 0 && "is-live")}>{badges[id]}</span>
+              <span className={cx("activity-badge", id === "agents" && running && "is-live")}>{badges[id]}</span>
             ) : null}
           </button>
         </Tip>
@@ -222,16 +229,6 @@ function ActivityBar() {
       <Tip label={t("view.usage")} side="right">
         <button type="button" className="activity-item" aria-label={t("view.usage")} onClick={() => openView("usage")}>
           <Gauge size={20} strokeWidth={1.6} />
-        </button>
-      </Tip>
-      <Tip label={t("view.deployment")} side="right">
-        <button
-          type="button"
-          className="activity-item"
-          aria-label={t("view.deployment")}
-          onClick={() => openView("deployment")}
-        >
-          <CloudUpload size={20} strokeWidth={1.6} />
         </button>
       </Tip>
       <Tip label={t("view.settings")} shortcut="mod+comma" side="right">
@@ -286,11 +283,14 @@ function Sidebar() {
 
   return (
     <aside className="sidebar" id="sidebar" style={{ width }} data-testid="sidebar">
-      {view === "orchestra" && <OrchestraView />}
-      {view === "explorer" && <Explorer />}
-      {view === "search" && <SearchView />}
-      {view === "scm" && <SourceControl />}
-      {view === "agents" && <AgentsView />}
+      {/* Barrière par vue (clé = vue) : une vue en panne n'emporte pas tout l'IDE et se répare en changeant de vue. */}
+      <ErrorBoundary key={view} scope="panel">
+        {view === "orchestra" && <OrchestraView />}
+        {view === "explorer" && <Explorer />}
+        {view === "search" && <SearchView />}
+        {view === "scm" && <SourceControl />}
+        {view === "agents" && <AgentsView />}
+      </ErrorBoundary>
       <div
         className="sidebar-resizer"
         role="separator"
@@ -375,7 +375,7 @@ function StatusBar() {
         <span>{caps ? (caps.sandbox.usable ? t("sandbox.usable") : t("sandbox.unusable")) : t("sandbox.unknown")}</span>
       </span>
       <button type="button" className="status-item" onClick={() => showView("agents")}>
-        <Bot size={12} aria-hidden />
+        <Cpu size={12} aria-hidden />
         <span>{running > 0 ? t("sb.running", { n: running }) : t("sb.noRunning")}</span>
         {review > 0 && <span className="status-pill">{t("sb.review", { n: review })}</span>}
       </button>
@@ -395,7 +395,9 @@ function StatusBar() {
         >
           <Gauge size={12} aria-hidden />
           <span>{agentName(connectorId)}</span>
-          <span>{q.utilization !== undefined ? `${Math.round(q.utilization * 100)} %` : q.status}</span>
+          <span>
+            {q.utilization !== undefined ? `${Math.round(q.utilization * 100)} %` : quotaStatusLabel(q.status)}
+          </span>
         </span>
       ))}
       {watching && (

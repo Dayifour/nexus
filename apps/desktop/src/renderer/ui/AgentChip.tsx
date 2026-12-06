@@ -30,7 +30,12 @@ export function AgentChip({
     .join(" — ");
   return (
     <Tip label={tip}>
-      <span className={cx("chip agent-chip", `is-${state}`)} tabIndex={0} data-testid={`agent-chip-${connectorId}`}>
+      <span
+        className={cx("chip agent-chip", `is-${state}`)}
+        role="note"
+        tabIndex={0}
+        data-testid={`agent-chip-${connectorId}`}
+      >
         <span
           className={cx("status-dot", state === "ok" ? "dot-success" : state === "off" ? "dot-warning" : "dot-muted")}
           aria-hidden

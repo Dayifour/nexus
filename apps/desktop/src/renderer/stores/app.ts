@@ -28,7 +28,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   language: "fr",
   defaultMode: "supervised",
   apiConnectors: [],
-  voice: { cloudOptIn: false },
   sandboxExtraAllow: [],
 };
 
@@ -102,6 +101,9 @@ const initialTheme: ThemePref = storedTheme === "light" || storedTheme === "syst
 function persistUi(s: Pick<AppState, "sidebarView" | "sidebarVisible" | "sidebarWidth">): void {
   writeJsonPref("nexus.ui", { view: s.sidebarView, sidebarVisible: s.sidebarVisible, sidebarWidth: s.sidebarWidth });
 }
+
+let settingsQueue: Promise<unknown> = Promise.resolve();
+let settingsSeq = 0;
 
 export const useAppStore = create<AppState>()((set, get) => ({
   lang: initialLang,
@@ -199,15 +201,26 @@ export const useAppStore = create<AppState>()((set, get) => ({
     const next: AppSettings = { ...current, ...patch };
     set({ settings: { data: next, loading: false } });
     if (!get().settingsServed) return false;
-    try {
-      const saved = await call("settings.set", next);
-      set({ settings: done(saved) });
-      return true;
-    } catch (e) {
-      set({ settings: { data: current, loading: false, error: failed(undefined, e).error } });
-      toast.error(failed(undefined, e).error?.message ?? "settings");
-      return false;
-    }
+    // Enregistrements sérialisés : chacun envoie l'état local le plus récent ; seule la dernière réponse fait foi.
+    const seq = ++settingsSeq;
+    const run = settingsQueue.then(async () => {
+      try {
+        const saved = await call("settings.set", get().settings.data ?? next);
+        if (seq === settingsSeq) set({ settings: done(saved) });
+        return true;
+      } catch (e) {
+        // Seules les clés de CE changement reviennent à leur valeur précédente, si rien ne les a modifiées depuis.
+        const now = get().settings.data ?? next;
+        const rolled = { ...now } as Record<string, unknown>;
+        for (const k of Object.keys(patch) as Array<keyof AppSettings>) if (now[k] === next[k]) rolled[k] = current[k];
+        set({ settings: { data: rolled as AppSettings, loading: false, error: failed(undefined, e).error } });
+        // Import différé : lib/actions.ts dépend de ce store.
+        void import("../lib/actions.ts").then((m) => toast.error(m.errorText(e)));
+        return false;
+      }
+    });
+    settingsQueue = run.catch(() => false);
+    return run;
   },
 
   showView(view) {

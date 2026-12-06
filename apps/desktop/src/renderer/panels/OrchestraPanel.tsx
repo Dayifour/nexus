@@ -2,37 +2,42 @@
 // En-tête (objectif, phase, durée, actions), équipe en direct, liste des tâches, fil de l'orchestre
 // façon conversation d'équipe (plan, attributions, transmissions, messages entre agents, revues, synthèse),
 // message au chef, validation du plan et onglet Changements (fichiers modifiés, intégration au projet).
+import { fmtTime } from "../lib/format.ts";
+import { Markdown } from "../ui/Markdown.tsx";
 import type { OrchestraDetail, OrchestraFeedEntry, OrchestraPhase } from "@nexus/contracts";
 import {
   ArrowRight,
-  ListChecks,
+  Check,
   CircleAlert,
+  CircleCheck,
   CircleStop,
   ClipboardList,
   FileDiff,
   GitMerge,
   Info,
+  ListChecks,
   MessageSquare,
-  Orbit,
+  Network,
+  Play,
   Repeat2,
   RotateCcw,
-  TriangleAlert,
   Send,
-  Sparkles,
   SquareTerminal,
+  TriangleAlert,
   Workflow,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { LiveStatus } from "../ui/LiveStatus.tsx";
 import { useFrozenSelector, usePanelVisible } from "../workbench/usePanelVisible.ts";
 import { toast } from "sonner";
+import { confirmAction } from "../ui/dialog.tsx";
 import { useT, useTd, type TKey } from "../i18n/index.ts";
 import { errorText } from "../lib/actions.ts";
 import { toNexusError } from "../api.ts";
 import { mergeFeed, useOrchestraStore } from "../stores/orchestra.ts";
 import { AgentAvatar, agentName, familyOf, type AgentFamily } from "../ui/AgentAvatar.tsx";
 import { Badge, Button, EmptyState, ErrorNotice, Kbd, Skeleton, cx } from "../ui/primitives.tsx";
-import { openTerminal } from "../workbench/dock.ts";
+import { openDiff, openTerminal } from "../workbench/dock.ts";
 import type { PanelProps } from "../workbench/DockHost.tsx";
 import { openTaskActivity } from "../lib/task-context.ts";
 
@@ -219,7 +224,7 @@ const FeedItem = memo(function FeedItem({
 }) {
   const t = useT();
   const td = useTd();
-  const time = new Date(e.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const time = fmtTime(e.at);
   const who = (role?: string) => (
     <span className="orch-who">
       <AgentAvatar label={role ?? "?"} family={familyFor(role)} size={18} />
@@ -240,17 +245,17 @@ const FeedItem = memo(function FeedItem({
             <ClipboardList size={14} aria-hidden /> {t("orch.feed.plan")}
             {e.from && <span className="ml-auto">{who(e.from)}</span>}
           </header>
-          <p className="whitespace-pre-wrap">{e.text}</p>
+          <Markdown text={e.text} className="rich-text md orch-md" />
         </article>
       );
     case "summary":
       return (
         <article className="orch-card orch-card-summary" data-testid="orch-summary">
           <header>
-            <Sparkles size={14} aria-hidden /> {t("orch.feed.summary")}
+            <CircleCheck size={14} aria-hidden /> {t("orch.feed.summary")}
             {e.from && <span className="ml-auto">{who(e.from)}</span>}
           </header>
-          <p className="whitespace-pre-wrap">{e.text}</p>
+          <Markdown text={e.text} className="rich-text md orch-md" />
         </article>
       );
     case "assign":
@@ -259,7 +264,7 @@ const FeedItem = memo(function FeedItem({
         return (
           <div className="orch-bubble is-reassign" data-testid="orch-reassign">
             <div className="orch-bubble-head">
-              <RotateCcw size={13} className="text-warning" aria-hidden />
+              <RotateCcw size={13} className="text-fg-subtle" aria-hidden />
               {who(e.from)}
               {e.to && (
                 <>
@@ -292,7 +297,7 @@ const FeedItem = memo(function FeedItem({
             <span className="orch-kind">{t(`orch.feed.${e.kind}` as TKey)}</span>
             <time className="orch-time">{time}</time>
           </div>
-          <p className="whitespace-pre-wrap">{e.text}</p>
+          <Markdown text={e.text} className="rich-text md orch-md" />
         </div>
       );
     }
@@ -311,7 +316,7 @@ const FeedItem = memo(function FeedItem({
             <Badge tone={ok ? "success" : "warning"}>{ok ? t("orch.review.accepted") : t("orch.review.changes")}</Badge>
             <time className="orch-time">{time}</time>
           </div>
-          <p className="whitespace-pre-wrap">{e.text}</p>
+          <Markdown text={e.text} className="rich-text md orch-md" />
         </div>
       );
     }
@@ -325,7 +330,7 @@ const FeedItem = memo(function FeedItem({
     default:
       return (
         <div className="orch-line">
-          {e.kind === "start" ? <Sparkles size={12} aria-hidden /> : <Info size={12} aria-hidden />}
+          {e.kind === "start" ? <Play size={12} aria-hidden /> : <Info size={12} aria-hidden />}
           {e.from && <strong className="font-medium">{e.from}</strong>}
           <span className="whitespace-pre-wrap">{e.text}</span>
           <time className="orch-time">{time}</time>
@@ -388,7 +393,7 @@ function Changes({ missionId, canMerge }: { missionId: string; canMerge: boolean
       {changes?.data && files.length === 0 && <EmptyState icon={<FileDiff size={24} />} title={t("orch.noChanges")} />}
       {files.length > 0 && (
         <>
-          <div className="flex items-center gap-3 mb-2 text-[12.5px]">
+          <div className="flex items-center gap-3 mb-2 text-[13px]">
             <span>{t("orch.filesChanged", { n: files.length })}</span>
             <span className="text-success">+{totals.add}</span>
             <span className="text-danger">−{totals.del}</span>
@@ -447,10 +452,17 @@ function Changes({ missionId, canMerge }: { missionId: string; canMerge: boolean
           <ul className="orch-files">
             {files.map((f) => (
               <li key={f.path}>
-                <span className={cx("orch-file-status", `is-${f.status.toLowerCase().slice(0, 1)}`)}>{f.status}</span>
-                <span className="font-mono truncate flex-1">{f.path}</span>
-                <span className="text-success font-mono">+{f.additions}</span>
-                <span className="text-danger font-mono">−{f.deletions}</span>
+                <button
+                  type="button"
+                  className="orch-file-row"
+                  title={t("orch.openFileDiff", { path: f.path })}
+                  onClick={() => openDiff(f.path, undefined, missionId)}
+                >
+                  <span className={cx("orch-file-status", `is-${f.status.toLowerCase().slice(0, 1)}`)}>{f.status}</span>
+                  <span className="font-mono truncate flex-1 text-left">{f.path}</span>
+                  <span className="text-success font-mono">+{f.additions}</span>
+                  <span className="text-danger font-mono">−{f.deletions}</span>
+                </button>
               </li>
             ))}
           </ul>
@@ -470,11 +482,11 @@ function FailureBanner({ feed }: { feed: OrchestraFeedEntry[] }) {
       <div className="min-w-0">
         <p className="font-semibold text-[13px]">{t("orch.failedTitle")}</p>
         {items.length === 0 ? (
-          <p className="text-[12.5px]">{t("orch.failedNoDetail")}</p>
+          <p className="text-[13px]">{t("orch.failedNoDetail")}</p>
         ) : (
           <>
             <p className="text-[12px] opacity-80">{t("orch.failedBody")}</p>
-            <ul className="mt-1 flex flex-col gap-0.5 text-[12.5px]">
+            <ul className="mt-1 flex flex-col gap-0.5 text-[13px]">
               {items.map((e, i) => (
                 <li key={`${e.at}-${i}`} className="flex gap-1.5">
                   {isReassign(e) ? (
@@ -562,17 +574,17 @@ export function OrchestraPanel({ params, api }: PanelProps) {
   };
   const send = () => {
     const text = draft.trim();
-    if (!text) return;
+    if (!text || busy === "message") return;
+    // Brouillon vidé tout de suite (double Entrée = un seul envoi), rendu en cas d'échec.
+    setDraft("");
     void act("message", async () => {
-      await message(missionId, text);
-      setDraft("");
-      useOrchestraStore.getState().pushEntry(missionId, {
-        at: new Date().toISOString(),
-        kind: "message",
-        text,
-        from: t("orch.you"),
-        to: t("orch.conductor"),
-      });
+      // Le service ajoute lui-même le message au fil (événement `orchestra`) : pas de copie locale, sinon doublon.
+      try {
+        await message(missionId, text);
+      } catch (e) {
+        setDraft((d) => d || text);
+        throw e;
+      }
     });
   };
 
@@ -581,13 +593,13 @@ export function OrchestraPanel({ params, api }: PanelProps) {
       <LiveStatus message={phase ? t("a11y.orchPhase", { phase: td("orch.phase.", phase) }) : undefined} />
       <header className="orch-header">
         <div className="orch-header-icon" aria-hidden>
-          <Orbit size={18} />
+          <Network size={18} />
         </div>
         <div className="min-w-0 flex-1">
           <h2 className="orch-goal" title={goal}>
             {goal}
           </h2>
-          <div className="flex flex-wrap items-center gap-2 text-[11.5px] text-fg-muted">
+          <div className="flex flex-wrap items-center gap-2 text-[12px] text-fg-muted">
             {phase && (
               <span className={cx("orch-phase", `is-${phase}`, active && "is-live")} data-testid="orch-phase">
                 <span className="orch-phase-dot" aria-hidden />
@@ -637,7 +649,15 @@ export function OrchestraPanel({ params, api }: PanelProps) {
               variant="danger"
               icon={<CircleStop size={14} />}
               busy={busy === "stop"}
-              onClick={() => void act("stop", () => stop(missionId), t("orch.stopped"))}
+              onClick={() =>
+                void confirmAction({
+                  title: t("orch.stopConfirmTitle"),
+                  body: t("orch.stopConfirmBody"),
+                  confirmLabel: t("orch.stop"),
+                  cancelLabel: t("common.cancel"),
+                  danger: true,
+                }).then((ok) => (ok ? act("stop", () => stop(missionId), t("orch.stopped")) : undefined))
+              }
             >
               {t("orch.stop")}
             </Button>
@@ -649,11 +669,11 @@ export function OrchestraPanel({ params, api }: PanelProps) {
         <div className="orch-approve" role="region" aria-label={t("orch.approveTitle")} data-testid="orch-approve">
           <div className="min-w-0 flex-1">
             <p className="font-semibold text-[13px]">{t("orch.approveTitle")}</p>
-            {detail?.planSummary && <p className="whitespace-pre-wrap text-[12.5px] mt-1">{detail.planSummary}</p>}
+            {detail?.planSummary && <p className="whitespace-pre-wrap text-[13px] mt-1">{detail.planSummary}</p>}
           </div>
           <Button
             variant="primary"
-            icon={<Sparkles size={14} />}
+            icon={<Check size={14} />}
             busy={busy === "approve"}
             onClick={() => void act("approve", () => approvePlan(missionId), t("orch.approved"))}
           >
@@ -668,6 +688,8 @@ export function OrchestraPanel({ params, api }: PanelProps) {
         <button
           type="button"
           role="tab"
+          id={`orch-tab-overview-${missionId}`}
+          aria-controls={`orch-panel-${missionId}`}
           aria-selected={tab === "overview"}
           className={cx(tab === "overview" && "is-active")}
           onClick={() => setTab("overview")}
@@ -677,6 +699,8 @@ export function OrchestraPanel({ params, api }: PanelProps) {
         <button
           type="button"
           role="tab"
+          id={`orch-tab-changes-${missionId}`}
+          aria-controls={`orch-panel-${missionId}`}
           aria-selected={tab === "changes"}
           className={cx(tab === "changes" && "is-active")}
           onClick={() => setTab("changes")}
@@ -685,76 +709,89 @@ export function OrchestraPanel({ params, api }: PanelProps) {
         </button>
       </div>
 
-      {tab === "changes" ? (
-        <Changes missionId={missionId} canMerge={phase === "done"} />
-      ) : (
-        <div className="orch-body">
-          <section className="orch-left">
-            <div className="px-4 pt-3">
-              {/* Détail introuvable mais fil en direct présent : l'état vide ci-dessous suffit (pas de double message). */}
-              {!(res?.error?.code === "not_found" && feed.length > 0) && <ErrorNotice error={res?.error} compact />}
-            </div>
-            {res?.loading && !detail && (
-              <div className="p-4">
-                <Skeleton lines={4} />
+      <div
+        role="tabpanel"
+        id={`orch-panel-${missionId}`}
+        aria-labelledby={`orch-tab-${tab}-${missionId}`}
+        className="contents"
+      >
+        {tab === "changes" ? (
+          <Changes missionId={missionId} canMerge={phase === "done"} />
+        ) : (
+          <div className="orch-body">
+            <section className="orch-left">
+              <div className="px-4 pt-3">
+                {/* Détail introuvable mais fil en direct présent : l'état vide ci-dessous suffit (pas de double message). */}
+                {!(res?.error?.code === "not_found" && feed.length > 0) && <ErrorNotice error={res?.error} compact />}
               </div>
-            )}
-            {detail && <Team detail={detail} />}
-            {detail && <TaskList detail={detail} />}
-            {!detail && !res?.loading && (
-              <EmptyState icon={<Workflow size={24} />} title={t("orch.noTasks")}>
-                {t("orch.liveOnly")}
-              </EmptyState>
-            )}
-          </section>
-          <section className="orch-right" aria-label={t("orch.feed")}>
-            <p className="orch-section-title">
-              <MessageSquare size={13} aria-hidden /> {t("orch.feed")}
-            </p>
-            <Feed feed={feed} familyFor={familyFor} />
-            {detail?.finalSummary && !feed.some((e) => e.kind === "summary") && (
-              <article className="orch-card orch-card-summary mx-3 mb-2">
-                <header>
-                  <Sparkles size={14} aria-hidden /> {t("orch.feed.summary")}
-                </header>
-                <p className="whitespace-pre-wrap">{detail.finalSummary}</p>
-              </article>
-            )}
-            <footer className="composer">
-              <textarea
-                className="composer-input"
-                placeholder={t("orch.messagePlaceholder")}
-                aria-label={t("orch.messageToLead")}
-                value={draft}
-                rows={2}
-                maxLength={8000}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
-                    e.preventDefault();
-                    send();
-                  }
-                }}
-              />
-              <div className="composer-bar">
-                <span className="text-[11px] text-fg-subtle">
-                  <Kbd spec="mod+enter" /> {t("session.toSend")}
-                </span>
-                <Button
-                  size="sm"
-                  variant="primary"
-                  icon={<Send size={13} />}
-                  disabled={!draft.trim()}
-                  busy={busy === "message"}
-                  onClick={send}
-                >
-                  {t("orch.send")}
-                </Button>
-              </div>
-            </footer>
-          </section>
-        </div>
-      )}
+              {res?.loading && !detail && (
+                <div className="p-4">
+                  <Skeleton lines={4} />
+                </div>
+              )}
+              {detail && <Team detail={detail} />}
+              {detail && <TaskList detail={detail} />}
+              {!detail && !res?.loading && (
+                <EmptyState icon={<Workflow size={24} />} title={t("orch.noTasks")}>
+                  {t("orch.liveOnly")}
+                </EmptyState>
+              )}
+            </section>
+            <section className="orch-right" aria-label={t("orch.feed")}>
+              <p className="orch-section-title">
+                <MessageSquare size={13} aria-hidden /> {t("orch.feed")}
+              </p>
+              <Feed feed={feed} familyFor={familyFor} />
+              {detail?.finalSummary && !feed.some((e) => e.kind === "summary") && (
+                <article className="orch-card orch-card-summary mx-3 mb-2">
+                  <header>
+                    <CircleCheck size={14} aria-hidden /> {t("orch.feed.summary")}
+                  </header>
+                  <Markdown text={detail.finalSummary} className="rich-text md orch-md" />
+                </article>
+              )}
+              {phase !== "done" && (
+                <footer className="composer">
+                  <textarea
+                    className="composer-input"
+                    placeholder={t(
+                      phase === "failed" || phase === "stopped"
+                        ? "orch.messageResumePlaceholder"
+                        : "orch.messagePlaceholder",
+                    )}
+                    aria-label={t("orch.messageToLead")}
+                    value={draft}
+                    rows={2}
+                    maxLength={8000}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      // Comme le composer des sessions : Entrée envoie, Maj+Entrée va à la ligne.
+                      if (e.key !== "Enter" || e.shiftKey || e.nativeEvent.isComposing) return;
+                      e.preventDefault();
+                      send();
+                    }}
+                  />
+                  <div className="composer-bar">
+                    <span className="text-[11px] text-fg-subtle">
+                      <Kbd spec="enter" /> {t("session.toSend")} · <Kbd spec="shift+enter" /> {t("session.newLine")}
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="primary"
+                      icon={<Send size={13} />}
+                      disabled={!draft.trim()}
+                      busy={busy === "message"}
+                      onClick={send}
+                    >
+                      {t("orch.send")}
+                    </Button>
+                  </div>
+                </footer>
+              )}
+            </section>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

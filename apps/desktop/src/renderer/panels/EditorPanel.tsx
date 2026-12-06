@@ -1,5 +1,6 @@
 // Éditeur Monaco dans un panneau. Le modèle (contenu) est partagé entre les vues d'un même fichier ; l'onglet
 // d'aperçu devient permanent dès la première modification. Les fichiers protégés ne sont ni lus ni modifiables.
+import { codeFont } from "../lib/format.ts";
 import { ChevronRight, Lock, RotateCcw } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useT } from "../i18n/index.ts";
@@ -54,7 +55,7 @@ export function EditorPanel({ params, api }: PanelProps) {
       theme: theme === "dark" ? "nexus-dark" : "nexus-light",
       automaticLayout: true,
       fontSize,
-      fontFamily: "'JetBrains Mono', 'Cascadia Code', 'Fira Code', ui-monospace, monospace",
+      fontFamily: codeFont(),
       fontLigatures: true,
       minimap: { enabled: true, renderCharacters: false, scale: 1 },
       smoothScrolling: true,
@@ -91,6 +92,11 @@ export function EditorPanel({ params, api }: PanelProps) {
   useEffect(() => {
     editorRef.current?.updateOptions({ readOnly: doc?.readOnly ?? false });
   }, [doc?.readOnly]);
+
+  // Message « lecture seule » retraduit quand la langue change (sinon figé à la création de l'éditeur).
+  useEffect(() => {
+    editorRef.current?.updateOptions({ readOnlyMessage: { value: t("editor.readOnlyMessage") } });
+  }, [t]);
 
   if (!doc || doc.status === "loading") {
     return (
@@ -138,7 +144,21 @@ export function EditorPanel({ params, api }: PanelProps) {
         {doc.reason === "truncated" && <Badge tone="warning">{t("editor.truncated")}</Badge>}
         {doc.readOnly && doc.reason !== "truncated" && <Badge tone="neutral">{t("editor.readOnly")}</Badge>}
         {doc.saving && <span className="text-[11px] text-fg-subtle">{t("editor.saving")}</span>}
-        {doc.dirty && !doc.saving && <span className="text-[11px] text-fg-subtle">{t("editor.unsaved")}</span>}
+        {doc.dirty && !doc.saving && !doc.diskChanged && (
+          <span className="text-[11px] text-fg-subtle">{t("editor.unsaved")}</span>
+        )}
+        {doc.diskChanged && (
+          <span className="inline-flex items-center gap-2 text-[11px] text-fg-muted" data-testid="editor-disk-changed">
+            {t("editor.diskChanged")}
+            <button
+              type="button"
+              className="text-fg underline-offset-2 hover:underline"
+              onClick={() => void revert(path)}
+            >
+              {t("editor.reloadFromDisk")}
+            </button>
+          </span>
+        )}
       </Breadcrumbs>
       <div ref={host} className="editor-host" />
     </div>

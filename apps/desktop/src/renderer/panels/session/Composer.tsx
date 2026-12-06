@@ -1,12 +1,13 @@
 // Composeur d'une session : Entrée envoie, Maj+Entrée va à la ligne (Ctrl/Cmd+Entrée envoie aussi). Pendant un tour
 // de l'agent, on peut continuer à écrire : le message est mis en file d'attente (pastille annulable) et part tout
-// seul à la fin du tour. La file survit à la fermeture et à la réouverture du panneau (par session).
+// seul à la fin du tour. La file survit à la fermeture du panneau (par session) et part quand même à la fin du tour.
 import { Clock, Send, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { create } from "zustand";
 import { useT } from "../../i18n/index.ts";
 import { errorText } from "../../lib/actions.ts";
+import { ACTIVE_STATUSES, useSessionsStore } from "../../stores/sessions.ts";
 import { Button, IconButton, Kbd } from "../../ui/primitives.tsx";
 
 interface Queued {
@@ -20,6 +21,30 @@ let queueSeq = 0;
 
 const setQueue = (taskId: string, fn: (q: Queued[]) => Queued[]) =>
   useQueue.setState((s) => ({ byTask: { ...s.byTask, [taskId]: fn(s.byTask[taskId] ?? EMPTY) } }));
+
+/** Sessions dont le composeur est affiché (il envoie lui-même sa file). */
+const mounted = new Set<string>();
+let watching = false;
+/**
+ * Panneau fermé avec des messages en file : ils partent quand même à la fin du tour de l'agent (et non à la prochaine
+ * ouverture du panneau, peut-être des heures plus tard).
+ */
+function watchQueues(): void {
+  if (watching) return;
+  watching = true;
+  useSessionsStore.subscribe((s) => {
+    for (const [taskId, q] of Object.entries(useQueue.getState().byTask)) {
+      if (q.length === 0 || mounted.has(taskId)) continue;
+      const status = s.list.data?.find((x) => x.taskId === taskId)?.status;
+      if (!status || ACTIVE_STATUSES.has(status)) continue;
+      setQueue(taskId, () => []);
+      s.followUp(taskId, q.map((x) => x.text).join("\n\n")).catch((e: unknown) => {
+        setQueue(taskId, (cur) => [...q, ...cur]);
+        toast.error(errorText(e));
+      });
+    }
+  });
+}
 
 export function Composer({
   taskId,
@@ -50,6 +75,13 @@ export function Composer({
     }
   }, [locked]);
   useEffect(() => () => clearTimeout(awaitingTurn.current), []);
+  useEffect(() => {
+    watchQueues();
+    mounted.add(taskId);
+    return () => {
+      mounted.delete(taskId);
+    };
+  }, [taskId]);
 
   const deliver = async (text: string): Promise<boolean> => {
     setSending(true);
@@ -90,7 +122,11 @@ export function Composer({
       setDraft("");
       return;
     }
-    void deliver(text).then((ok) => ok && setDraft(""));
+    // Brouillon vidé tout de suite (ce qui est tapé pendant l'envoi est conservé) ; rendu en cas d'échec.
+    setDraft("");
+    void deliver(text).then((ok) => {
+      if (!ok) setDraft((d) => (d.trim() ? `${text}\n${d}` : text));
+    });
   };
 
   const queuing = locked || cooldown;

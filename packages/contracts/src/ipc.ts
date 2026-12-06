@@ -4,7 +4,6 @@ import { z } from "zod";
 import { AbsolutePath, Id, ShortText } from "./common.ts";
 import { AgentEvent, ProbeResult, UsageSnapshot } from "./connector.ts";
 import { ProjectRelativePath, TaskSummary } from "./planning.ts";
-import { DeploymentPlan } from "./deploy-plan.ts";
 import { OrchestraDetail, OrchestraFeedEntry, OrchestraSummary } from "./orchestra.ts";
 
 export const IPC_INVOKE_CHANNEL = "nexus:invoke";
@@ -85,6 +84,9 @@ export const FileEntry = z.strictObject({
 export const GitStatusDto = z.strictObject({
   available: z.boolean(),
   branch: z.string().optional(),
+  /** Remote d'envoi (« origin » de préférence) et branche par défaut du dépôt distant (base des PR). */
+  remote: z.string().optional(),
+  defaultBranch: z.string().optional(),
   files: z.array(z.strictObject({ path: z.string(), status: z.string() })),
   reason: z.string().optional(),
 });
@@ -96,6 +98,21 @@ export const DiffDto = z.strictObject({
   secretFindings: z.array(
     z.strictObject({ file: z.string(), line: z.number().int().optional(), kind: z.string(), masked: z.string() }),
   ),
+});
+
+/** Conversation d'un agent lancé en terminal, relue dans le journal de session que le CLI écrit lui-même. */
+export const ConversationItemDto = z.strictObject({
+  role: z.enum(["user", "assistant", "tool"]),
+  text: z.string().max(20_000),
+  /** Outil appelé (rôle « tool ») ; `text` porte alors sa cible (fichier, commande…). */
+  tool: z.string().max(200).optional(),
+});
+export const ConversationDto = z.strictObject({
+  /** Faux si l'agent n'écrit pas de journal lisible par Nexus (le terminal reste la seule vue). */
+  supported: z.boolean(),
+  items: z.array(ConversationItemDto).max(2000),
+  /** Début de la conversation omis (journal très long). */
+  truncated: z.boolean(),
 });
 
 export const RunEventDto = z.strictObject({
@@ -146,13 +163,6 @@ export const IpcPushEvent = z.discriminatedUnion("type", [
   }),
   /** Fil de l'Orchestre (plan, répartition, transmissions, revues, messages entre agents). */
   z.strictObject({ type: z.literal("orchestra"), missionId: Id, entry: OrchestraFeedEntry }),
-  /** Journal en direct d'une étape de déploiement (expurgé des secrets). */
-  z.strictObject({
-    type: z.literal("deploy-log"),
-    projectId: Id,
-    stepId: z.string().max(80),
-    line: z.string().max(2000),
-  }),
   /** Demande d'ouverture d'une session (ex. clic sur une notification). */
   z.strictObject({ type: z.literal("navigate"), taskId: Id }),
   /**
@@ -179,7 +189,7 @@ export const AppSettings = z.strictObject({
   apiConnectors: z
     .array(
       z.strictObject({
-        provider: z.enum(["openai", "anthropic", "google", "openrouter"]),
+        provider: z.enum(["openai", "anthropic", "google", "openrouter", "deepseek"]),
         id: z
           .string()
           .regex(/^[a-z0-9][a-z0-9-]{1,62}$/)
@@ -190,13 +200,6 @@ export const AppSettings = z.strictObject({
       }),
     )
     .max(20),
-  voice: z.strictObject({
-    localWhisperPath: z.string().max(1000).optional(),
-    localModelPath: z.string().max(1000).optional(),
-    cloudOptIn: z.boolean(),
-    cloudModel: z.string().max(120).optional(),
-    cloudSecretRef: z.string().max(101).optional(),
-  }),
   /** Domaines supplémentaires autorisés en sandbox (format exact hôte:port). */
   sandboxExtraAllow: z.array(z.string().regex(/^[a-z0-9.-]{1,253}:\d{1,5}$/)).max(100),
 });
@@ -248,6 +251,8 @@ export const ipcChannels = {
     request: Empty,
     response: z.array(ProjectSummary.extend({ lastOpenedAt: z.string().optional() })),
   },
+  /** Retire un projet de la liste des récents de l'accueil (rien n'est supprimé sur le disque). */
+  "projects.forgetRecent": { request: z.strictObject({ projectId: Id }), response: Ok },
   "files.create": {
     request: z.strictObject({ projectId: Id, path: ProjectRelativePath, kind: z.enum(["file", "directory"]) }),
     response: Ok,
@@ -405,7 +410,8 @@ export const ipcChannels = {
       base: z.string().min(1).max(200).default("main"),
       draft: z.boolean().default(false),
     }),
-    response: z.strictObject({ url: z.string().url() }),
+    /** `cancelled` : l'utilisateur a refusé la confirmation native du processus principal. */
+    response: z.strictObject({ url: z.string().url().optional(), cancelled: z.boolean().optional() }),
   },
   /** Commit du travail (projet ou worktree de tâche) puis push en une action confirmée dans l'interface. */
   "git.commit": {
@@ -418,6 +424,8 @@ export const ipcChannels = {
       ok: z.boolean(),
       blockedReasons: z.array(z.string()),
       remoteBranch: z.string().optional(),
+      /** L'utilisateur a refusé la confirmation native du processus principal. */
+      cancelled: z.boolean().optional(),
     }),
   },
   "git.fileDiff": {
@@ -431,7 +439,12 @@ export const ipcChannels = {
 
   "tasks.cancel": { request: z.strictObject({ taskId: Id }), response: Ok },
   "tasks.review": {
-    request: z.strictObject({ taskId: Id, decision: z.enum(["approve", "request_changes"]) }),
+    request: z.strictObject({
+      taskId: Id,
+      decision: z.enum(["approve", "request_changes"]),
+      /** Demande de changements : consigne transmise à l'agent, relancé dans sa session. */
+      feedback: z.string().trim().min(1).max(8000).optional(),
+    }),
     response: TaskSummary,
   },
   "tasks.events": {
@@ -439,6 +452,7 @@ export const ipcChannels = {
     response: z.array(RunEventDto),
   },
   "tasks.diff": { request: z.strictObject({ taskId: Id }), response: DiffDto },
+  "tasks.conversation": { request: z.strictObject({ taskId: Id }), response: ConversationDto },
 
   "secrets.list": { request: Empty, response: z.array(SecretMetadataDto) },
   "secrets.set": {
@@ -506,6 +520,13 @@ export const ipcChannels = {
       }),
     ),
   },
+  /** Supprime un orchestre arrêté ou terminé (état, fil, copie de travail non intégrée). */
+  "orchestra.delete": { request: z.strictObject({ missionId: Id }), response: Ok },
+  /** Un fichier avant / après le travail de l'équipe (diff d'un fichier de l'onglet Changements). */
+  "orchestra.fileDiff": {
+    request: z.strictObject({ missionId: Id, path: ProjectRelativePath }),
+    response: z.strictObject({ original: z.string(), modified: z.string() }),
+  },
   /** Intègre le travail de l'équipe dans la branche courante du projet (merge --no-ff, confirmé par boîte native). */
   "orchestra.merge": { request: z.strictObject({ missionId: Id }), response: z.strictObject({ summary: z.string() }) },
   /** Message de l'utilisateur au chef d'orchestre (ou à toute l'équipe) : pris en compte dans les consignes suivantes. */
@@ -513,90 +534,7 @@ export const ipcChannels = {
     request: z.strictObject({ missionId: Id, text: z.string().min(1).max(8000) }),
     response: Ok,
   },
-  /** Plan de déploiement du projet (null s'il n'a jamais été analysé). */
-  "deployPlan.get": { request: z.strictObject({ projectId: Id }), response: DeploymentPlan.nullable() },
-  /** Analyse le projet (lecture seule) et produit les propositions du catalogue ; conserve les paramètres déjà saisis. */
-  "deployPlan.analyze": { request: z.strictObject({ projectId: Id }), response: DeploymentPlan },
-  /** L'IA qui pilote relit et ajuste les propositions (sans rien modifier ni exécuter), avec la demande éventuelle. */
-  "deployPlan.askLead": {
-    request: z.strictObject({
-      projectId: Id,
-      connectorId: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/),
-      request: z.string().max(4000).optional(),
-    }),
-    response: DeploymentPlan,
-  },
-  /** Valide une proposition (ou annule la validation avec null). */
-  "deployPlan.choose": {
-    request: z.strictObject({ projectId: Id, proposalId: z.string().max(80).nullable() }),
-    response: DeploymentPlan,
-  },
-  /** Paramètres non secrets (dépôt, branche, hôte SSH, chemin de clé, identifiants de projet…). */
-  "deployPlan.setInputs": {
-    request: z.strictObject({ projectId: Id, inputs: z.record(z.string().max(80), z.string().max(500)) }),
-    response: DeploymentPlan,
-  },
-  /** Range un jeton ou une valeur de variable dans le coffre. La valeur n'est jamais renvoyée. */
-  "deployPlan.setSecret": {
-    request: z.strictObject({
-      projectId: Id,
-      ref: z.string().regex(/^deploy\.(vercel|render|railway|atlas|env\.[a-z0-9-]{1,60}\.[a-z0-9_]{1,100})$/),
-      value: z.string().min(1).max(16_384),
-    }),
-    response: Ok,
-  },
-  /** Références de secrets de déploiement présentes dans le coffre (jamais les valeurs). */
-  "deployPlan.secretStatus": { request: z.strictObject({ projectId: Id }), response: z.array(z.string()) },
-  /** Exécute une étape automatique (confirmée par une boîte de dialogue native). */
-  "deployPlan.runStep": {
-    request: z.strictObject({ projectId: Id, stepId: z.string().max(80) }),
-    response: DeploymentPlan,
-  },
-  /** Marque une étape manuelle comme faite, ignorée ou à refaire. */
-  "deployPlan.markStep": {
-    request: z.strictObject({
-      projectId: Id,
-      stepId: z.string().max(80),
-      status: z.enum(["pending", "done", "skipped"]),
-    }),
-    response: DeploymentPlan,
-  },
   "usage.summary": { request: z.strictObject({ projectId: Id }), response: UsageSummaryDto },
-
-  "voice.status": {
-    request: Empty,
-    response: z.strictObject({
-      state: z.enum(["idle", "armed", "recording", "transcribing", "review", "sent", "discarded", "error"]),
-      engines: z.array(
-        z.strictObject({
-          id: z.string(),
-          kind: z.enum(["local", "cloud"]),
-          available: z.boolean(),
-          reason: z.string().optional(),
-        }),
-      ),
-    }),
-  },
-  /** Clic explicite sur le micro avec consentement : ouvre une fenêtre courte pendant laquelle l'OS peut accorder l'audio. */
-  "voice.arm": {
-    request: z.strictObject({ consent: z.literal(true) }),
-    response: z.strictObject({ windowMs: z.number().int() }),
-  },
-  "voice.transcribe": {
-    request: z.strictObject({
-      engineId: z.string().max(80),
-      language: z.enum(["fr", "en"]),
-      mimeType: z.enum(["audio/webm", "audio/webm;codecs=opus", "audio/ogg", "audio/wav"]),
-      audioBase64: z.string().max(14_000_000),
-    }),
-    response: z.strictObject({ text: z.string() }),
-  },
-  /** Envoi de la transcription RELUE et éventuellement corrigée par l'utilisateur. */
-  "voice.commit": {
-    request: z.strictObject({ editedText: z.string().min(1).max(20_000) }),
-    response: z.strictObject({ text: z.string() }),
-  },
-  "voice.discard": { request: Empty, response: Ok },
 } as const satisfies Record<string, { request: z.ZodType; response: z.ZodType }>;
 
 export type IpcChannel = keyof typeof ipcChannels;

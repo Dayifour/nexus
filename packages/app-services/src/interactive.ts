@@ -6,6 +6,7 @@
 import {
   appendFileSync,
   closeSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -18,7 +19,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IpcPushEvent, PermissionMode } from "@nexus/contracts";
+import { ClaudeTranscripts, findClaudeTranscript, type ConversationItem } from "./claude-transcript.ts";
 import { hermesScope, hermesUserHasHooks, hermesUserHome } from "@nexus/connectors";
+import { wrapInKillBoundary } from "@nexus/process-supervisor";
 import { SYSTEM } from "@nexus/core";
 import type { NexusCore } from "@nexus/core";
 import { sandboxUsable, type SandboxCapabilities } from "@nexus/sandbox";
@@ -33,7 +36,14 @@ const STATUSES: readonly AgentStatus[] = ["working", "idle", "needs_input"];
 export function interactiveArgs(
   connectorId: string,
   mode: PermissionMode,
-  o: { prompt?: string; sessionId: string; resume: boolean; settingsPath?: string },
+  o: {
+    prompt?: string;
+    sessionId: string;
+    resume: boolean;
+    settingsPath?: string;
+    /** Identifiant natif connu (run précédent) : la reprise vise CETTE conversation, pas « la dernière » du dossier. */
+    nativeId?: string;
+  },
 ): string[] {
   const free = mode === "autonomous" || mode === "sandbox-auto";
   switch (connectorId) {
@@ -47,7 +57,7 @@ export function interactiveArgs(
       ];
     case "codex-cli":
       return [
-        ...(o.resume ? ["resume", "--last"] : []),
+        ...(o.resume ? ["resume", o.nativeId ?? "--last"] : []),
         ...(mode === "sandbox-auto"
           ? ["--dangerously-bypass-approvals-and-sandbox"]
           : mode === "autonomous"
@@ -55,19 +65,35 @@ export function interactiveArgs(
             : []),
         ...(o.prompt && !o.resume ? [o.prompt] : []),
       ];
+    // Identifiant de session fixé au lancement (`--session-id`, Gemini 0.63 et Qwen 0.25) : la reprise vise CETTE
+    // session et non « la plus récente » (sessions parallèles). Gemini ne documente la reprise que par « latest » ou
+    // par numéro : reprise « latest » dans le dossier propre de la session.
     case "gemini-cli":
+      return [
+        "--skip-trust",
+        ...(o.resume ? ["--resume", "latest"] : ["--session-id", o.sessionId]),
+        ...(free ? ["--yolo"] : []),
+        ...(o.prompt && !o.resume ? ["--prompt-interactive", o.prompt] : []),
+      ];
     case "qwen-cli":
       return [
-        ...(connectorId === "gemini-cli" ? ["--skip-trust"] : []),
-        ...(o.resume ? (connectorId === "gemini-cli" ? ["--resume", "latest"] : ["--continue"]) : []),
+        ...(o.resume ? ["--resume", o.sessionId] : ["--session-id", o.sessionId]),
         ...(free ? ["--yolo"] : []),
         ...(o.prompt && !o.resume ? ["--prompt-interactive", o.prompt] : []),
       ];
     // Hermes : pas d'option de consigne initiale en mode interactif ; elle est tapée dans le terminal (voir `typedPrompt`).
     case "hermes-cli":
-      return [...(o.resume ? ["--continue"] : []), ...(free ? ["--yolo"] : [])];
+      return [
+        ...(o.resume ? (o.nativeId ? ["--resume", o.nativeId] : ["--continue"]) : []),
+        ...(free ? ["--yolo"] : []),
+      ];
+    // `--auto` (OpenCode 1.19) : approuve ce qui n'est pas explicitement refusé, seulement dans les modes autonomes.
     case "opencode-cli":
-      return [...(o.resume ? ["--continue"] : []), ...(o.prompt && !o.resume ? ["--prompt", o.prompt] : [])];
+      return [
+        ...(o.resume ? (o.nativeId ? ["--session", o.nativeId] : ["--continue"]) : []),
+        ...(free ? ["--auto"] : []),
+        ...(o.prompt && !o.resume ? ["--prompt", o.prompt] : []),
+      ];
     // Autres CLI : un argument libre serait mal interprété ; consigne tapée dans le terminal.
     default:
       return [];
@@ -92,6 +118,67 @@ export function claudeHookSettings(): string {
   });
 }
 
+/** Réglages Qwen Code (format des hooks de Claude, vérifié dans le paquet 0.25.1). */
+export function qwenHookSettings(base: Record<string, unknown> = {}): string {
+  return JSON.stringify(mergeHooks(base, JSON.parse(claudeHookSettings()) as { hooks: HookMap }));
+}
+
+/**
+ * Réglages Gemini CLI (événements vérifiés dans le paquet 0.63 : BeforeAgent, AfterTool, AfterAgent, Notification ;
+ * tableaux d'un même événement concaténés entre niveaux de réglages, donc les hooks de l'utilisateur restent actifs).
+ */
+export function geminiHookSettings(base: Record<string, unknown> = {}): string {
+  const cmd = (s: AgentStatus) => [{ hooks: [{ type: "command", command: `printf '${s}\\n' >> "$NEXUS_HOOK_FILE"` }] }];
+  return JSON.stringify(
+    mergeHooks(base, {
+      hooks: {
+        BeforeAgent: cmd("working"),
+        AfterTool: cmd("working"),
+        Notification: cmd("needs_input"),
+        AfterAgent: cmd("idle"),
+      },
+    }),
+  );
+}
+
+type HookMap = Record<string, unknown[]>;
+
+/** Ajoute nos hooks à des réglages existants (réglages système de l'administrateur conservés). */
+function mergeHooks(base: Record<string, unknown>, ours: { hooks: HookMap }): Record<string, unknown> {
+  const prev = (typeof base.hooks === "object" && base.hooks !== null ? base.hooks : {}) as HookMap;
+  const hooks: HookMap = { ...prev };
+  for (const [event, list] of Object.entries(ours.hooks))
+    hooks[event] = [...(Array.isArray(prev[event]) ? prev[event] : []), ...list];
+  return { ...base, hooks };
+}
+
+/** Réglages système déjà en place (variable d'environnement ou chemin par défaut), lus sans jamais échouer. */
+function readSystemSettings(path: string | undefined): Record<string, unknown> {
+  if (!path || !existsSync(path)) return {};
+  try {
+    const v = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    return typeof v === "object" && v !== null && !Array.isArray(v) ? (v as Record<string, unknown>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Variable et chemin par défaut (Linux) des réglages système de Gemini CLI et de Qwen Code. */
+const SYSTEM_SETTINGS: Record<string, { env: string; linux: string; darwin: string; win32: string }> = {
+  "gemini-cli": {
+    env: "GEMINI_CLI_SYSTEM_SETTINGS_PATH",
+    linux: "/etc/gemini-cli/settings.json",
+    darwin: "/Library/Application Support/GeminiCli/settings.json",
+    win32: "C:\\ProgramData\\gemini-cli\\settings.json",
+  },
+  "qwen-cli": {
+    env: "QWEN_CODE_SYSTEM_SETTINGS_PATH",
+    linux: "/etc/qwen-code/settings.json",
+    darwin: "/Library/Application Support/QwenCode/settings.json",
+    win32: "C:\\ProgramData\\qwen-code\\settings.json",
+  },
+};
+
 type Deps = {
   core: NexusCore;
   terminals: TerminalManager;
@@ -113,6 +200,9 @@ const TRUST_PROMPTS: Array<{ re: RegExp; keys: string[] }> = [
   { re: /Trust\s*this\s*folder\?/i, keys: ["\r"] },
 ];
 
+/** Taille (octets UTF-8) au-delà de laquelle la consigne n'est plus passée en argument. */
+const MAX_ARG_PROMPT = 24_000;
+
 /** Au-delà, seule la fin de l'enregistrement est conservée. */
 const TRANSCRIPT_MAX = 4 * 1024 * 1024;
 
@@ -133,7 +223,9 @@ export type InteractiveStart = {
 
 export class InteractiveSessions {
   readonly #d: Deps;
+  readonly #claude = new ClaudeTranscripts();
   readonly #byTask = new Map<string, { terminalId: string; status: AgentStatus }>();
+  readonly #starting = new Set<string>();
 
   constructor(deps: Deps) {
     this.#d = deps;
@@ -150,8 +242,64 @@ export class InteractiveSessions {
     this.#d.push({ type: "agent-status", taskId, status });
   }
 
+  /**
+   * Conversation d'une session en terminal, lue dans le journal que le CLI écrit lui-même. Claude Code seulement :
+   * les autres agents n'écrivent pas de journal rattachable à la tâche (le terminal reste leur vue).
+   */
+  conversation(
+    taskId: string,
+    connectorId: string,
+  ): { supported: boolean; items: ConversationItem[]; truncated: boolean } {
+    if (connectorId !== "claude-cli") return { supported: false, items: [], truncated: false };
+    const env = this.#d.userEnv();
+    const configDir = env.CLAUDE_CONFIG_DIR || join(this.#d.home, ".claude");
+    // Nexus lance Claude avec `--session-id <tâche>` (reprise : `--resume <tâche>`).
+    return { supported: true, ...this.#claude.read(configDir, taskId) };
+  }
+
+  /**
+   * Tape un message dans la TUI d'un agent : le texte, puis Entrée séparément. Envoyés d'un seul bloc, certaines TUI
+   * (Codex, Claude) le prennent pour un collage et Entrée devient un saut de ligne au lieu d'envoyer.
+   */
+  type(terminalId: string, text: string): void {
+    try {
+      this.#d.terminals.write(terminalId, text.replace(/\r?\n/g, " "));
+    } catch {
+      return; // terminal déjà fermé
+    }
+    setTimeout(() => {
+      try {
+        this.#d.terminals.write(terminalId, "\r");
+      } catch {
+        /* terminal fermé entre-temps */
+      }
+    }, 200);
+  }
+
+  #claudeTranscriptExists(sessionId: string): boolean {
+    const env = this.#d.userEnv();
+    return findClaudeTranscript(env.CLAUDE_CONFIG_DIR || join(this.#d.home, ".claude"), sessionId) !== undefined;
+  }
+
+  /** Arrêt d'urgence : ferme le terminal de chaque agent interactif ; renvoie les tâches concernées. */
+  stopAll(): string[] {
+    const ids = [...this.#byTask.keys()];
+    for (const { terminalId } of this.#byTask.values()) this.#d.terminals.kill(terminalId);
+    return ids;
+  }
+
   async start(o: InteractiveStart): Promise<string> {
-    if (this.#byTask.has(o.taskId)) throw new Error("session_already_open");
+    // Réservation synchrone : un double clic ne peut pas ouvrir deux TUI pour la même tâche.
+    if (this.#byTask.has(o.taskId) || this.#starting.has(o.taskId)) throw new Error("session_already_open");
+    this.#starting.add(o.taskId);
+    try {
+      return await this.#start(o);
+    } finally {
+      this.#starting.delete(o.taskId);
+    }
+  }
+
+  async #start(o: InteractiveStart): Promise<string> {
     const { core } = this.#d;
     // Transitions validées : (draft →) ready → queued → running.
     let status = (await core.missions.getTask(o.taskId)).status;
@@ -161,7 +309,7 @@ export class InteractiveSessions {
     }
     // Reprise d'une session déjà terminée (mode autonome) : la conversation rouvre, l'état de la tâche ne change pas.
     const track = status !== "completed";
-    if (["ready", "interrupted", "failed", "waiting_review"].includes(status)) {
+    if (["ready", "interrupted", "failed", "cancelled", "waiting_review"].includes(status)) {
       await core.missions.transition(o.taskId, "queued", SYSTEM, o.resume ? { reason: "resume" } : {});
     }
     if (track) {
@@ -177,6 +325,18 @@ export class InteractiveSessions {
     if (o.connectorId === "claude-cli") {
       settingsPath = join(hookDir, "settings.json");
       writeFileSync(settingsPath, claudeHookSettings());
+    } else if (o.connectorId === "gemini-cli" || o.connectorId === "qwen-cli") {
+      // Hooks d'état par le fichier de réglages SYSTÈME (seul niveau injectable sans toucher au HOME de l'utilisateur),
+      // fusionné avec les réglages système existants.
+      const sys = SYSTEM_SETTINGS[o.connectorId]!;
+      const userEnv = this.#d.userEnv();
+      const platform = process.platform === "darwin" ? "darwin" : process.platform === "win32" ? "win32" : "linux";
+      const base = readSystemSettings(userEnv[sys.env] || sys[platform]);
+      const path = join(hookDir, "system-settings.json");
+      writeFileSync(path, o.connectorId === "gemini-cli" ? geminiHookSettings(base) : qwenHookSettings(base), {
+        mode: 0o600,
+      });
+      extraEnv[sys.env] = path;
     } else if (o.connectorId === "hermes-cli") {
       // Hooks d'état par la portée gérée de Hermes, dans le dossier des hooks (visible dans la sandbox, supprimé à la fin).
       const userEnv = this.#d.userEnv();
@@ -188,10 +348,25 @@ export class InteractiveSessions {
       });
       if (scope?.env.HERMES_MANAGED_DIR) Object.assign(extraEnv, scope.env);
     }
+    // Consigne trop longue pour un argument (limite Linux de 128 Kio par argument, ~32 000 caractères pour toute la
+    // ligne de commande sous Windows) : elle est tapée dans la TUI une fois prête.
+    const sessionId = o.sessionId ?? o.taskId;
+    // Reprise d'une conversation Claude jamais enregistrée (terminal fermé avant le premier message) : `--resume`
+    // échouerait (« No conversation found ») ; une nouvelle conversation est ouverte sous le même identifiant.
+    const resume = o.resume && !(o.connectorId === "claude-cli" && !this.#claudeTranscriptExists(sessionId));
+    // Reprise avec un message : Claude le reçoit en argument ; les autres CLI n'en acceptent pas en reprise, il est
+    // tapé dans la TUI une fois prête.
+    const typed =
+      Boolean(o.prompt) &&
+      (resume
+        ? o.connectorId !== "claude-cli"
+        : typedPrompt(o.connectorId) || Buffer.byteLength(o.prompt ?? "", "utf8") > MAX_ARG_PROMPT);
     const args = interactiveArgs(o.connectorId, o.mode, {
-      ...(o.prompt !== undefined && { prompt: o.prompt }),
-      sessionId: o.sessionId ?? o.taskId,
-      resume: o.resume,
+      // « - » en tête : lu comme une option par l'analyseur d'arguments du CLI ; une espace devant l'évite.
+      ...(o.prompt !== undefined && !typed && { prompt: o.prompt.startsWith("-") ? ` ${o.prompt}` : o.prompt }),
+      sessionId,
+      resume,
+      ...(o.sessionId && resume && { nativeId: o.sessionId }),
       ...(settingsPath && { settingsPath }),
     });
 
@@ -214,7 +389,8 @@ export class InteractiveSessions {
         command = sb;
         cleanup = sb.cleanup;
       } else {
-        command = { file: o.binary, args, env: { ...this.#d.userEnv(), ...extraEnv } };
+        // Frontière de processus (Linux) : fermer l'onglet ou arrêter l'agent tue aussi ses processus détachés.
+        command = { ...wrapInKillBoundary(o.binary, args), env: { ...this.#d.userEnv(), ...extraEnv } };
       }
     } catch (e) {
       rmSync(hookDir, { recursive: true, force: true });
@@ -273,11 +449,17 @@ export class InteractiveSessions {
     let buffered = "";
     const flushTranscript = () => {
       if (!buffered) return;
-      appendFileSync(transcript, buffered, { mode: 0o600 });
-      buffered = "";
-      if (statSync(transcript).size > TRANSCRIPT_MAX * 1.25) {
-        const all = readFileSync(transcript);
-        writeFileSync(transcript, all.subarray(all.length - TRANSCRIPT_MAX), { mode: 0o600 });
+      // Disque plein, droits… : l'historique local est perdu, jamais l'application (une exception non rattrapée dans
+      // un minuteur ferait quitter Nexus et tuerait tous les agents).
+      try {
+        appendFileSync(transcript, buffered, { mode: 0o600 });
+        buffered = "";
+        if (statSync(transcript).size > TRANSCRIPT_MAX * 1.25) {
+          const all = readFileSync(transcript);
+          writeFileSync(transcript, all.subarray(all.length - TRANSCRIPT_MAX), { mode: 0o600 });
+        }
+      } catch {
+        buffered = buffered.slice(-TRANSCRIPT_MAX);
       }
     };
     const transcriptTimer = setInterval(flushTranscript, 1000);
@@ -306,12 +488,14 @@ export class InteractiveSessions {
       }
     };
 
+    let exitTerminalId: string | undefined;
     const onExit = (code: number | null, signal?: number) => {
       clearInterval(transcriptTimer);
       flushTranscript();
       clearInterval(poll);
       if (quiet) clearTimeout(quiet);
-      this.#byTask.delete(o.taskId);
+      // Seulement si c'est bien ce terminal (une session relancée depuis ne doit pas être oubliée).
+      if (this.#byTask.get(o.taskId)?.terminalId === exitTerminalId) this.#byTask.delete(o.taskId);
       void (async () => {
         await cleanup().catch(() => undefined);
         rmSync(hookDir, { recursive: true, force: true });
@@ -339,21 +523,16 @@ export class InteractiveSessions {
         onOutput,
         ...(onActivity && { onActivity }),
       }).terminalId;
+      exitTerminalId = terminalId;
     } catch (e) {
       onExit(null);
       throw e;
     }
     this.#byTask.set(o.taskId, { terminalId, status: "starting" });
     // Consigne tapée dans la TUI une fois celle-ci prête (première sortie puis courte accalmie).
-    if (o.prompt && !o.resume && typedPrompt(o.connectorId)) {
+    if (o.prompt && typed) {
       const prompt = o.prompt.replace(/\r?\n/g, " ");
-      setTimeout(() => {
-        try {
-          this.#d.terminals.write(terminalId, `${prompt}\r`);
-        } catch {
-          /* terminal déjà fermé */
-        }
-      }, 2500);
+      setTimeout(() => this.type(terminalId, prompt), 2500);
     }
     this.#status(o.taskId, o.prompt ? "starting" : "idle");
     return terminalId;

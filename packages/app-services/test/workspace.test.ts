@@ -66,15 +66,9 @@ if(process.env.HTTPS_PROXY){const u=new URL(process.env.HTTPS_PROXY);const c=net
 c.on('data',d=>{console.log('PROXY:'+d.toString().split('\\r\\n')[0]);c.destroy();hook('idle')}).on('error',e=>{console.log('PROXY:'+e.code);hook('idle')})}else hook('idle')}setTimeout(ready,3000);
 process.stdin.setEncoding('utf8');let buf='';
 process.stdin.on('data',d=>{buf+=d;let i;while((i=buf.search(/[\\r\\n]/))>=0){const l=buf.slice(0,i);buf=buf.slice(i+1);if(!l)continue;
-if(l==='bye'){process.exit(0)}if(!fs.existsSync('tui-output.txt'))fs.writeFileSync('tui-output.txt',l);hook('working');console.log('GOT:'+l);hook('needs_input')}});
-`;
-
-// Fausse IA qui pilote : relit les propositions du prompt et les renvoie avec un avis (format attendu par Nexus).
-const FAKE_LEAD = `#!/usr/bin/env node
-const fs=require('fs');if(process.argv[2]==='--version'){console.log('fakelead 1.0.0');process.exit(0)}
-const p=fs.readFileSync(0,'utf8');const a=p.indexOf('Propositions de départ (catalogue) :')+36;const b=p.indexOf('Fournisseurs autorisés');
-const props=JSON.parse(p.slice(a,b)).slice(0,1).map(x=>({...x,id:'ia-choix',title:'Choix de l IA'}));
-console.log('Analyse terminée.');console.log('\`\`\`json');console.log(JSON.stringify({advice:'Commencez par la proposition gérée.',proposals:props}));console.log('\`\`\`');
+if(l==='bye'){process.exit(0)}
+if(l.startsWith('daemon:')){require('child_process').spawn(process.execPath,['-e','setInterval(()=>{},1000)',l.slice(7)],{detached:true,stdio:'ignore'}).unref();console.log('DAEMON:'+l.slice(7));continue}
+if(!fs.existsSync('tui-output.txt'))fs.writeFileSync('tui-output.txt',l);hook('working');console.log('GOT:'+l);hook('needs_input')}});
 `;
 
 async function setup(
@@ -128,26 +122,6 @@ async function setup(
     },
   );
   await fake.probe();
-  writeFileSync(join(bin, "fakelead"), FAKE_LEAD);
-  chmodSync(join(bin, "fakelead"), 0o755);
-  const lead = new GenericCliConnector(
-    {
-      signature: {
-        connectorId: "fake-lead",
-        displayName: "Fake Lead",
-        binaryNames: ["fakelead"],
-        versionArgs: ["--version"],
-        versionPattern: /(\d+\.\d+\.\d+)/,
-        probeTimeoutMs: 3000,
-        agent: true,
-      },
-      args: [],
-      promptVia: "stdin",
-      // Le faux chef respecte la lecture seule (il n'écrit rien).
-      readOnlyArgs: [],
-    },
-    { probeContext: { pathEnv: `${bin}:${NODE_DIR}:/usr/bin:/bin` }, baseEnv: { PATH: `${NODE_DIR}:/usr/bin:/bin` } },
-  );
   writeFileSync(join(bin, "faketui"), FAKE_TUI);
   chmodSync(join(bin, "faketui"), 0o755);
   const tui = new GenericCliConnector(
@@ -185,7 +159,7 @@ async function setup(
       cgroups: false,
       reasons: ["test"],
     },
-    extraConnectors: [fake, tui, lead],
+    extraConnectors: [fake, tui],
     push: (e) => events.push(e),
     pickFolder: async () => repo,
     ...(opts.confirm && { confirm: opts.confirm }),
@@ -230,6 +204,9 @@ test("projets : ouverture par chemin (glisser-déposer / dialogue), idempotente,
     (await call("projects.recent", {})).map((p) => p.projectId),
     [a.projectId],
   );
+  await call("projects.forgetRecent", { projectId: a.projectId });
+  assert.deepEqual(await call("projects.recent", {}), [], "retiré des récents");
+  assert.equal((await call("projects.get", { projectId: a.projectId })).projectId, a.projectId, "projet intact");
   await assert.rejects(
     call("projects.open", { rootPath: join(repo, "README.md") }),
     (e: unknown) => e instanceof ExposedError && e.code === "invalid_request",
@@ -426,6 +403,40 @@ test("session INTERACTIVE : TUI de l'agent dans un PTY, saisie directe, état pa
   );
 });
 
+test("session INTERACTIVE : fermer le terminal tue aussi les processus détachés de l'agent (setsid)", async (t) => {
+  if (process.platform !== "linux") return t.skip("frontière par PID namespace : Linux");
+  const { repo, call, events } = await setup(t);
+  const p = await call("projects.open", { rootPath: repo });
+  const s = await call("sessions.startInteractive", {
+    projectId: p.projectId,
+    connectorId: "fake-tui",
+    mode: "autonomous",
+    cols: 100,
+    rows: 30,
+  });
+  const token = `nexus-daemon-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const alive = () => {
+    try {
+      return execFileSync("ps", ["-eo", "args"], { encoding: "utf8" }).includes(token);
+    } catch {
+      return false;
+    }
+  };
+  t.after(() => {
+    try {
+      execFileSync("pkill", ["-f", token]);
+    } catch {
+      /* déjà arrêté */
+    }
+  });
+  await until(() => termOut(events, s.terminalId).includes("PROMPT:"));
+  await call("terminal.write", { terminalId: s.terminalId, data: `daemon:${token}\r` });
+  await until(() => termOut(events, s.terminalId).includes(`DAEMON:${token}`));
+  await until(alive);
+  await call("terminal.kill", { terminalId: s.terminalId });
+  await until(() => !alive(), 10_000);
+});
+
 test("session INTERACTIVE EN SANDBOX (réelle) : TUI dans la sandbox, copie isolée, réseau direct coupé, hooks OK", async (t) => {
   const caps = await probeSandbox();
   if (!sandboxUsable(caps)) return t.skip(caps.reasons.join("; "));
@@ -573,78 +584,6 @@ test("terminal : toujours dans un projet ouvert (jamais le HOME ni un dossier vo
   const ok = await call("terminal.create", { projectId: p.projectId, cwd: join(repo, "src"), cols: 80, rows: 24 });
   assert.equal(ok.cwd, join(repo, "src"));
   await call("terminal.kill", { terminalId: ok.terminalId });
-});
-
-test("plan de déploiement : analyse, IA qui pilote, coffre, confirmation native, étapes manuelles", async (t) => {
-  let allow = false;
-  const { repo, call } = await setup(t, { confirm: async () => allow });
-  mkdirSync(join(repo, "api"));
-  writeFileSync(
-    join(repo, "api", "package.json"),
-    JSON.stringify({ name: "api", scripts: { start: "node ." }, dependencies: { express: "5", mongoose: "8" } }),
-  );
-  writeFileSync(join(repo, "api", ".env.example"), "MONGODB_URI=\nJWT_SECRET=\n");
-  const p = await call("projects.open", { rootPath: repo });
-  assert.equal(await call("deployPlan.get", { projectId: p.projectId }), null);
-  const plan = await call("deployPlan.analyze", { projectId: p.projectId });
-  assert.deepEqual(
-    plan.profile.components.map((c) => [c.role, c.path, c.envNames]),
-    [["backend", "api", ["JWT_SECRET", "MONGODB_URI"]]],
-  );
-  assert.deepEqual(
-    plan.proposals.map((x) => x.id),
-    ["managed", "vps", "railway"],
-  );
-
-  const led = await call("deployPlan.askLead", {
-    projectId: p.projectId,
-    connectorId: "fake-lead",
-    request: "le moins cher",
-  });
-  assert.equal(led.advice, "Commencez par la proposition gérée.");
-  assert.deepEqual(led.proposals.map((x) => [x.id, x.origin]).slice(0, 2), [
-    ["ia-choix", "ai"],
-    ["managed", "rules"],
-  ]);
-
-  await call("deployPlan.setSecret", { projectId: p.projectId, ref: "deploy.render", value: "rnd_secret_value" });
-  await call("deployPlan.setSecret", {
-    projectId: p.projectId,
-    ref: "deploy.env.backend-1.jwt_secret",
-    value: "jwt-value",
-  });
-  assert.deepEqual(await call("deployPlan.secretStatus", { projectId: p.projectId }), [
-    "deploy.render",
-    "deploy.env.backend-1.jwt_secret",
-  ]);
-  assert.throws(
-    () =>
-      ipcChannels["deployPlan.setSecret"].request.parse({ projectId: p.projectId, ref: "vercel:token", value: "x" }),
-    "seules les références deploy.* sont acceptées",
-  );
-
-  await call("deployPlan.choose", { projectId: p.projectId, proposalId: "managed" });
-  await call("deployPlan.setInputs", { projectId: p.projectId, inputs: { repo: "Dayifour/shop" } });
-  await assert.rejects(
-    call("deployPlan.runStep", { projectId: p.projectId, stepId: "db-atlas" }),
-    (e: unknown) => e instanceof ExposedError && e.code === "policy_denied",
-    "refus dans la boîte native",
-  );
-  allow = true;
-  await assert.rejects(
-    call("deployPlan.runStep", { projectId: p.projectId, stepId: "db-atlas" }),
-    (e: unknown) => e instanceof ExposedError && e.code === "invalid_request" && /Atlas/.test(e.message),
-  );
-  const failed = await call("deployPlan.get", { projectId: p.projectId });
-  assert.equal(failed!.stepStatus["db-atlas"]?.status, "failed");
-  const marked = await call("deployPlan.markStep", { projectId: p.projectId, stepId: "db-atlas", status: "skipped" });
-  assert.equal(marked.stepStatus["db-atlas"]?.status, "skipped");
-  const reanalyzed = await call("deployPlan.analyze", { projectId: p.projectId });
-  assert.equal(reanalyzed.inputs.repo, "Dayifour/shop", "paramètres conservés");
-  assert.ok(
-    !JSON.stringify(reanalyzed).includes("rnd_secret_value") && !JSON.stringify(reanalyzed).includes("jwt-value"),
-    "aucun secret dans le plan",
-  );
 });
 
 test("sessions : relance d'une session terminée, historique du terminal, suppression, séparation par projet", async (t) => {

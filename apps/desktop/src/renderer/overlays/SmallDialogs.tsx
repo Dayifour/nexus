@@ -57,7 +57,7 @@ export function OpenPathDialog() {
             className="input font-mono"
             autoFocus
             spellCheck={false}
-            placeholder="/home/moi/projets/mon-app"
+            placeholder={t("openPath.placeholder")}
             value={path}
             onChange={(e) => setPath(e.target.value)}
           />

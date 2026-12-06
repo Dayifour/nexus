@@ -20,7 +20,7 @@ import {
 } from "dockview";
 import { create } from "zustand";
 import { tNow } from "../i18n/index.ts";
-import { useEditorsStore } from "../stores/editors.ts";
+import { modelFor, useEditorsStore } from "../stores/editors.ts";
 import { terminalPanels } from "../stores/terminals.ts";
 import { readJsonPref, readPref, writeJsonPref, writePref } from "../stores/util.ts";
 import { toast } from "sonner";
@@ -32,7 +32,6 @@ export type PanelComponent =
   | "session"
   | "settings"
   | "usage"
-  | "deployment"
   | "shortcuts"
   | "agentOutput"
   | "orchestra"
@@ -45,7 +44,6 @@ const KNOWN_COMPONENTS = new Set<string>([
   "session",
   "settings",
   "usage",
-  "deployment",
   "shortcuts",
   "agentOutput",
   "orchestra",
@@ -179,6 +177,13 @@ export const useDockState = create<{
   panelCount: 0,
 }));
 
+/** Panneaux démontés avec le plan de travail (changement ou fermeture de projet), pas fermés par l'utilisateur. */
+const tornDown = new Set<string>();
+/** Le panneau a-t-il disparu avec le plan de travail (et non par une fermeture) ? Consomme l'information. */
+export function wasTornDown(panelId: string): boolean {
+  return tornDown.delete(panelId);
+}
+
 export function getDock(): DockviewApi | undefined {
   return api;
 }
@@ -261,6 +266,9 @@ function sanitizeLayout(layout: SerializedDockview): SerializedDockview {
     const params = { ...p.params };
     delete params.terminalId;
     delete params.attachTerminalId;
+    // Commande de connexion : jamais rejouée au redémarrage.
+    delete params.initialCommand;
+    delete params.loginFor;
     panels[id] = { ...p, params };
   }
   return { ...layout, panels };
@@ -431,14 +439,14 @@ export function mountDock(element: HTMLElement, projectId: string): () => void {
             (p.params as PanelParams | undefined)?.path === params.path &&
             p.api.component === "editor",
         );
-        if (!stillOpen) useEditorsStore.getState().release(params.path);
+        // Pendant « Réinitialiser la disposition », l'onglet est rouvert aussitôt : le document (et ses modifications
+        // non enregistrées) est gardé.
+        if (!stillOpen && !resettingLayout) useEditorsStore.getState().release(params.path);
       }
     }),
   ];
 
   const stored = readJsonPref<StoredLayout | SerializedDockview>(layoutKey(projectId));
-  // Ancien onglet « Architecture » (retiré) : notification unique pointant vers Déploiement.
-  if (stored && JSON.stringify(stored).includes('"architecture"')) setTimeout(notifyArchitectureRemoved, 0);
   // Ancien format (sans version) ou version différente : disposition par défaut, sans erreur.
   const saved = stored && "v" in stored && stored.v === LAYOUT_VERSION ? stored.layout : undefined;
   if (saved) {
@@ -484,21 +492,11 @@ export function mountDock(element: HTMLElement, projectId: string): () => void {
       // ignoré
     }
     for (const s of subs) s.dispose();
+    for (const p of dock.panels) tornDown.add(p.id);
     dock.dispose();
     if (api === dock) api = undefined;
     usePortals.setState({ entries: {} });
   };
-}
-
-const ARCHITECTURE_NOTICE = "nexus.notice.architectureRemoved";
-function notifyArchitectureRemoved(): void {
-  if (readPref(ARCHITECTURE_NOTICE)) return;
-  writePref(ARCHITECTURE_NOTICE, "1");
-  toast.info(tNow("dock.architectureRemoved"), {
-    id: ARCHITECTURE_NOTICE,
-    duration: 15_000,
-    action: { label: tNow("dock.openDeployment"), onClick: () => openView("deployment") },
-  });
 }
 
 // --- Ouverture de contenus -------------------------------------------------------------------------------------
@@ -578,23 +576,30 @@ export function pinPanel(panelId: string): void {
   if (panel && (panel.params as PanelParams | undefined)?.preview) panel.api.updateParameters({ preview: false });
 }
 
-export function openDiff(path: string, taskId?: string): void {
+export function openDiff(path: string, taskId?: string, missionId?: string): void {
   if (!api) return;
-  const id = `diff:${taskId ?? "work"}:${path}`;
+  const id = `diff:${missionId ? `orch-${missionId}` : (taskId ?? "work")}:${path}`;
   const existing = api.getPanel(id);
   if (existing) return existing.api.setActive();
-  addToMain({ id, component: "diff", title: `${fileName(path)} ↔`, params: { path, taskId } });
+  addToMain({
+    id,
+    component: "diff",
+    title: `${fileName(path)} ↔`,
+    params: { path, ...(taskId && { taskId }), ...(missionId && { missionId }) },
+  });
 }
 
 let terminalSeq = 0;
 
-export function openTerminal(opts: { cwd?: string; label?: string; split?: boolean } = {}): void {
+export function openTerminal(
+  opts: { cwd?: string; label?: string; split?: boolean; initialCommand?: string; loginFor?: string } = {},
+): void {
   if (!api) return;
   const id = `terminal:${Date.now().toString(36)}${++terminalSeq}`;
   const count = api.panels.filter((p) => p.api.component === "terminal").length;
   const title = opts.label ?? (count === 0 ? tNow("term.title") : `${tNow("term.title")} ${count + 1}`);
   // Scinder : un second volet dans l'onglet terminal actif (ou le dernier du panneau bas), jamais dans l'éditeur.
-  if (opts.split) {
+  if (opts.split && !opts.initialCommand) {
     const active = api.activePanel?.api.component === "terminal" ? api.activePanel : undefined;
     const target = active ?? bottomGroup(false)?.activePanel;
     const ctrl = target ? terminalPanels.get(target.id) : undefined;
@@ -618,7 +623,7 @@ export function openTerminal(opts: { cwd?: string; label?: string; split?: boole
     component: "terminal",
     tabComponent: "terminal",
     title,
-    params: { cwd: opts.cwd, label: opts.label },
+    params: { cwd: opts.cwd, label: opts.label, initialCommand: opts.initialCommand, loginFor: opts.loginFor },
     renderer: "always",
     ...(bottom ? { position: { referenceGroup: bottom } } : { position: { direction: "below" } }),
   });
@@ -659,7 +664,7 @@ export function killActiveTerminal(): void {
   if (!panel) return;
   const ctrl = terminalPanels.get(panel.id);
   if (ctrl) ctrl.killFocused();
-  else panel.api.close();
+  else void requestClose(panel);
 }
 
 /** Panneau bas : « Sortie de l'agent » ou « Journal » (onglet unique, réactivé s'il existe). */
@@ -820,7 +825,7 @@ export function openOrchestra(missionId: string, title: string): void {
   addToMain({ id, component: "orchestra", title: title.slice(0, 60), params: { missionId }, renderer: "always" });
 }
 
-export function openView(component: "settings" | "usage" | "deployment" | "shortcuts"): void {
+export function openView(component: "settings" | "usage" | "shortcuts"): void {
   if (!api) return;
   const id = `view:${component}`;
   const existing = api.getPanel(id);
@@ -894,10 +899,11 @@ export function resetLayout(): void {
 }
 
 /** « Réinitialiser la disposition » : onglets de la zone d'édition gardés, groupes fusionnés, panneau bas remis à zéro. */
+let resettingLayout = false;
 export function resetLayoutToDefault(): void {
   if (!api) return;
   const keep = api.panels
-    .filter((p) => !BOTTOM_COMPONENTS.has(p.api.component) && !(p.params as PanelParams | undefined)?.untitled)
+    .filter((p) => !BOTTOM_COMPONENTS.has(p.api.component))
     .map((p) => ({
       id: p.id,
       component: p.api.component as PanelComponent,
@@ -910,10 +916,15 @@ export function resetLayoutToDefault(): void {
   const bottom = bottomGroup(true);
   if (bottom) for (const t of terminals) if (!isEdge(t.group)) t.api.moveTo({ group: bottom });
   recordClosed = false;
-  for (const p of api.panels.filter((x) => !BOTTOM_COMPONENTS.has(x.api.component))) p.api.close();
-  for (const g of api.groups.filter((g) => !isEdge(g) && g.panels.length === 0 && g.api.location.type !== "grid"))
-    g.api.close();
-  recordClosed = true;
+  resettingLayout = true;
+  try {
+    for (const p of api.panels.filter((x) => !BOTTOM_COMPONENTS.has(x.api.component))) p.api.close();
+    for (const g of api.groups.filter((g) => !isEdge(g) && g.panels.length === 0 && g.api.location.type !== "grid"))
+      g.api.close();
+  } finally {
+    recordClosed = true;
+    resettingLayout = false;
+  }
   for (const p of keep)
     addToMain({ ...p, renderer: p.component === "session" ? "always" : "onlyWhenVisible", inactive: true });
   api.panels.find((p) => !isEdge(p.group))?.api.setActive();
@@ -1059,6 +1070,49 @@ export function setZenDock(on: boolean): void {
     }
   } catch {
     // panneau inférieur absent
+  }
+  syncDockState();
+}
+
+/**
+ * Fichier ou dossier renommé/déplacé : chaque onglet d'éditeur concerné suit le nouveau chemin, à la même place
+ * (groupe, position, onglet actif). Les modifications non enregistrées sont reportées sur le nouveau document.
+ */
+export function retargetMovedPath(from: string, to: string): void {
+  if (!api || from === to) return;
+  const moved = (p: string) => p === from || p.startsWith(`${from}/`);
+  const editors = useEditorsStore.getState();
+  for (const panel of [...api.panels]) {
+    const params = panel.params as PanelParams | undefined;
+    const path = params?.path;
+    if (panel.api.component !== "editor" || !path || params?.untitled || !moved(path)) continue;
+    const next = to + path.slice(from.length);
+    const unsaved = editors.docs[path]?.dirty ? modelFor(path)?.getValue() : undefined;
+    const group = panel.group;
+    const index = group.panels.indexOf(panel);
+    const wasActive = api.activePanel?.id === panel.id;
+    const id = panel.id.replace(`editor:${path}`, `editor:${next}`);
+    if (!api.getPanel(id)) {
+      const added = api.addPanel({
+        id,
+        component: "editor",
+        tabComponent: "editor",
+        title: fileName(next),
+        params: { ...params, path: next },
+        position: { referenceGroup: group, index },
+      });
+      if (wasActive) added.api.setActive();
+    }
+    // Déplacement, pas une fermeture demandée : non mémorisé pour Ctrl+Maj+T, et aucune question « enregistrer ? ».
+    recordClosed = false;
+    panel.api.close();
+    recordClosed = true;
+    if (unsaved !== undefined) {
+      void editors.ensure(next, Boolean(params?.protected)).then(() => {
+        const m = modelFor(next);
+        if (m && m.getValue() !== unsaved) m.setValue(unsaved);
+      });
+    }
   }
   syncDockState();
 }

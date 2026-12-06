@@ -139,6 +139,8 @@ export function App() {
         theme={resolvedTheme}
         position="bottom-right"
         closeButton
+        offset={{ bottom: 36, right: 16 }}
+        visibleToasts={4}
         richColors={false}
         toastOptions={{ className: "toast" }}
       />

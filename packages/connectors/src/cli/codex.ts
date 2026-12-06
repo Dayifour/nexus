@@ -29,6 +29,7 @@ export const CODEX_MANIFEST: ConnectorManifest = {
 
 export function createCodexNormalizer(): OutputNormalizer & { stats(): { malformed: number; unknown: number } } {
   const stats = { malformed: 0, unknown: 0 };
+  let lastError: string | undefined;
   return {
     stats: () => ({ ...stats }),
     onStdout(line: string, seq: EventSequencer) {
@@ -70,14 +71,25 @@ export function createCodexNormalizer(): OutputNormalizer & { stats(): { malform
           return;
         }
         case "turn.failed":
-        case "error":
-          seq.fail("cli_reported_error", String(msg.error?.message ?? msg.message ?? "Codex reported an error"));
+          seq.fail(
+            "cli_reported_error",
+            String(msg.error?.message ?? lastError ?? msg.message ?? "Codex reported an error"),
+          );
           return;
+        // « error » de premier niveau : aussi émis pendant les nouvelles tentatives (« Reconnecting… ») alors que
+        // Codex continue. Affiché, mais l'échec n'est retenu qu'à `turn.failed` ou à une sortie sans résultat.
+        case "error": {
+          lastError = String(msg.message ?? msg.error?.message ?? "Codex reported an error");
+          return;
+        }
         default:
           stats.unknown++;
       }
     },
-    finish() {},
+    // Sortie sans résultat : la dernière erreur signalée par Codex est la cause la plus parlante.
+    finish(_exit, seq) {
+      if (!seq.terminal && lastError) seq.fail("cli_reported_error", lastError);
+    },
   };
 }
 
@@ -115,18 +127,23 @@ export function codexMcpArgs(servers: AgentTaskRequest["mcpServers"]): string[] 
   return codexMcpConfig(servers).args;
 }
 
-/** Options de bac à sable de Codex : complément de défense, jamais substitut à l'isolation OS. */
-export function codexSandboxArgs(mode: PermissionMode): string[] {
+/**
+ * Options de bac à sable de Codex : complément de défense, jamais substitut à l'isolation OS.
+ * `asConfig` : forme `-c sandbox_mode=…`, seule acceptée par `codex exec resume` (qui refuse `--sandbox`, vérifié avec
+ * codex-cli 0.162.1).
+ */
+export function codexSandboxArgs(mode: PermissionMode, opts: { asConfig?: boolean } = {}): string[] {
   // En exécution non interactive, personne ne peut répondre à une demande d'autorisation : sans `approval_policy="never"`,
   // Codex reste bloqué (constaté avec codex-cli 0.162 en workspace-write). Son bac à sable reste actif.
   const never = ["-c", 'approval_policy="never"'];
-  if (mode === "read-only") return ["--sandbox", "read-only", ...never];
+  const sandbox = (value: string) => (opts.asConfig ? ["-c", `sandbox_mode="${value}"`] : ["--sandbox", value]);
+  if (mode === "read-only") return [...sandbox("read-only"), ...never];
   // Vérifié avec codex-cli 0.162 : accès complet en mode Autonome.
-  if (mode === "autonomous") return ["--sandbox", "danger-full-access"];
+  if (mode === "autonomous") return sandbox("danger-full-access");
   // Dans la sandbox de Nexus, le bac à sable propre de Codex ne peut pas s'imbriquer (seccomp refuse les namespaces) :
   // l'option prévue pour un environnement déjà isolé de l'extérieur est utilisée.
   if (mode === "sandbox-auto") return ["--dangerously-bypass-approvals-and-sandbox"];
-  return ["--sandbox", "workspace-write", ...never];
+  return [...sandbox("workspace-write"), ...never];
 }
 
 export class CodexCliConnector implements AgentConnector {
@@ -179,7 +196,7 @@ export class CodexCliConnector implements AgentConnector {
       ...codexMcpArgs(req.mcpServers),
       "--json",
       "--skip-git-repo-check",
-      ...codexSandboxArgs(this.#resolveMode(req.permissionsPolicyId)),
+      ...codexSandboxArgs(this.#resolveMode(req.permissionsPolicyId), { asConfig: true }),
       nativeSessionId,
       "-",
     ]);
