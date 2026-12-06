@@ -33,4 +33,4 @@ export type SearchHit = IpcResponse<"files.search">[number];
 export type PushNowResult = IpcResponse<"git.pushNow">;
 
 /** Outils sondés par l'inventaire qui ne sont pas des agents (exclus du choix d'agent). */
-export const NON_AGENT_TOOLS = new Set(["git", "gh", "vercel"]);
+export const NON_AGENT_TOOLS = new Set(["git", "gh"]);

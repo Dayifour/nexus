@@ -10,7 +10,7 @@ export type CliSignature = {
   /** Première capture = version. */
   versionPattern: RegExp;
   probeTimeoutMs: number;
-  /** Outil d'agent (true) ou outil d'intégration (git, gh, vercel). */
+  /** Outil d'agent (true) ou outil d'intégration (git, gh). */
   agent: boolean;
   /**
    * Commande officielle et documentée qui indique l'état de connexion SANS que Nexus lise les fichiers d'authentification
@@ -128,15 +128,6 @@ export const CLI_SIGNATURES: readonly CliSignature[] = [
     versionArgs: ["--version"],
     versionPattern: semver,
     probeTimeoutMs: 5000,
-    agent: false,
-  },
-  {
-    connectorId: "vercel",
-    displayName: "Vercel CLI",
-    binaryNames: ["vercel"],
-    versionArgs: ["--version"],
-    versionPattern: semver,
-    probeTimeoutMs: 8000,
     agent: false,
   },
 ];
