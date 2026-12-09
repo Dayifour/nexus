@@ -7,6 +7,16 @@ import { dirname, join } from "node:path";
 import { runProcess } from "@nexus/process-supervisor";
 import { GitBroker, locateGit } from "../src/index.ts";
 
+/** Windows : git crée ses objets en lecture seule et libsql peut garder un descripteur ; un reste y est toléré. */
+export function removeTempDir(d: string): void {
+  try {
+    rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (process.platform !== "win32" || (code !== "EPERM" && code !== "EBUSY")) throw e;
+  }
+}
+
 export const GIT = locateGit(
   // Windows : Git for Windows n'est pas dans un dossier système fixe ; il est cherché dans le PATH.
   process.platform === "win32" ? (process.env.PATH ?? "") : "/usr/bin:/bin:/usr/local/bin",
@@ -39,8 +49,8 @@ export function write(dir: string, rel: string, content: string): void {
 
 export async function makeRepo(t: TestContext): Promise<Fixture> {
   if (!GIT) throw new Error("git introuvable");
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "nexus-git-test-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "nexus-git-test-")));
+  t.after(() => removeTempDir(root));
   const home = join(root, "home");
   const repo = join(root, "repo");
   const wtRoot = join(root, "worktrees");

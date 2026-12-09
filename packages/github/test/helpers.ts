@@ -10,6 +10,16 @@ import { locateGit } from "@nexus/git";
 import { runProcess, type RunOptions, type RunResult } from "@nexus/process-supervisor";
 import { GitHubBroker, type GitHubBrokerOptions } from "../src/index.ts";
 
+/** Windows : git crée ses objets en lecture seule et libsql peut garder un descripteur ; un reste y est toléré. */
+export function removeTempDir(d: string): void {
+  try {
+    rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (process.platform !== "win32" || (code !== "EPERM" && code !== "EBUSY")) throw e;
+  }
+}
+
 export const GIT = locateGit(
   // Windows : Git for Windows n'est pas dans un dossier système fixe ; il est cherché dans le PATH.
   process.platform === "win32" ? (process.env.PATH ?? "") : "/usr/bin:/bin:/usr/local/bin",
@@ -69,7 +79,7 @@ export async function bareHead(fx: Fixture, branch: string): Promise<string | nu
 
 export async function makeFixture(t: TestContext): Promise<Fixture> {
   if (!GIT) throw new Error("git introuvable");
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "nexus-github-test-")));
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), "nexus-github-test-")));
   const home = join(root, "home");
   const repo = join(root, "repo");
   const bare = join(root, "remote.git");
@@ -91,7 +101,7 @@ export async function makeFixture(t: TestContext): Promise<Fixture> {
   const core = await NexusCore.open({ dbFile: join(root, "nexus.db"), clock: () => new Date(clock.now).toISOString() });
   t.after(async () => {
     await core.close();
-    rmSync(root, { recursive: true, force: true });
+    removeTempDir(root);
   });
   const project = await core.projects.create({ name: "Fixture", rootPath: repo }, OWNER);
   const calls: Fixture["calls"] = [];

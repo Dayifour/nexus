@@ -184,35 +184,39 @@ test("rien à pousser, branche ou remote inconnus, noms invalides", async (t) =>
   await assert.rejects(broker.preparePush(fx.repo, "+main", "origin"), code("invalid_argument"));
 });
 
-test("pull request : approbation consommée, corps sur stdin, URL extraite", async (t) => {
-  const fx = await makeFixture(t);
-  const gh = fakeGh(fx.root);
-  const broker = fx.broker({ ghPath: gh.path });
-  const input = {
-    title: "Ajout de la fonctionnalité",
-    body: "Description\nsur plusieurs lignes\n",
-    base: "main",
-    head: "feature/x",
-  };
+test(
+  "pull request : approbation consommée, corps sur stdin, URL extraite",
+  { skip: process.platform === "win32" && "fausse CLI gh en /bin/sh (POSIX)" },
+  async (t) => {
+    const fx = await makeFixture(t);
+    const gh = fakeGh(fx.root);
+    const broker = fx.broker({ ghPath: gh.path });
+    const input = {
+      title: "Ajout de la fonctionnalité",
+      body: "Description\nsur plusieurs lignes\n",
+      base: "main",
+      head: "feature/x",
+    };
 
-  await assert.rejects(broker.createPullRequest(fx.repo, input, ""), code("approval_denied"));
-  assert.equal(gh.argv().length, 0, "gh n'est pas lancé sans approbation");
+    await assert.rejects(broker.createPullRequest(fx.repo, input, ""), code("approval_denied"));
+    assert.equal(gh.argv().length, 0, "gh n'est pas lancé sans approbation");
 
-  const prep = await broker.preparePullRequest(fx.repo, input);
-  const id = await approval(fx, "github_pr_create", prep.approvalPlan);
-  // Une approbation de PR pour un autre titre ne vaut pas.
-  await assert.rejects(broker.createPullRequest(fx.repo, { ...input, title: "Autre" }, id), code("approval_denied"));
-  assert.equal(gh.argv().length, 0);
-  const r = await broker.createPullRequest(fx.repo, input, id);
-  assert.equal(r.url, "https://github.com/octo/repo/pull/42");
-  assert.deepEqual(gh.argv(), [
-    ["pr", "create", "--title", input.title, "--body-file", "-", "--base", "main", "--head", "feature/x"],
-  ]);
-  assert.equal(gh.stdin(), input.body);
-  assert.ok(gh.env().includes("GH_PROMPT_DISABLED=1"));
-  assert.ok(!/GH_TOKEN|GITHUB_TOKEN/.test(gh.env()), "aucun jeton transmis par Nexus");
-  await assert.rejects(broker.createPullRequest(fx.repo, input, id), code("approval_denied"), "usage unique");
-});
+    const prep = await broker.preparePullRequest(fx.repo, input);
+    const id = await approval(fx, "github_pr_create", prep.approvalPlan);
+    // Une approbation de PR pour un autre titre ne vaut pas.
+    await assert.rejects(broker.createPullRequest(fx.repo, { ...input, title: "Autre" }, id), code("approval_denied"));
+    assert.equal(gh.argv().length, 0);
+    const r = await broker.createPullRequest(fx.repo, input, id);
+    assert.equal(r.url, "https://github.com/octo/repo/pull/42");
+    assert.deepEqual(gh.argv(), [
+      ["pr", "create", "--title", input.title, "--body-file", "-", "--base", "main", "--head", "feature/x"],
+    ]);
+    assert.equal(gh.stdin(), input.body);
+    assert.ok(gh.env().includes("GH_PROMPT_DISABLED=1"));
+    assert.ok(!/GH_TOKEN|GITHUB_TOKEN/.test(gh.env()), "aucun jeton transmis par Nexus");
+    await assert.rejects(broker.createPullRequest(fx.repo, input, id), code("approval_denied"), "usage unique");
+  },
+);
 
 test("gh absent : PR `unavailable` sans consommer l'approbation, sonde et statut honnêtes", async (t) => {
   const fx = await makeFixture(t);
@@ -230,35 +234,39 @@ test("gh absent : PR `unavailable` sans consommer l'approbation, sonde et statut
   await assert.rejects(missing.createPullRequest(fx.repo, input, id), code("unavailable"));
 });
 
-test("probe et authStatus via la fausse CLI : version, compte, stockage, jeton jamais exposé", async (t) => {
-  const fx = await makeFixture(t);
-  const gh = fakeGh(fx.root);
-  const broker = fx.broker({ ghPath: gh.path });
-  const p = await broker.probe();
-  assert.equal(p.available, true);
-  assert.equal(p.version, "2.99.0");
-  assert.equal(p.verifiedAgainstRealCli, false);
-  const s = await broker.authStatus();
-  assert.equal(s.state, "authenticated");
-  assert.deepEqual(s.accounts, [{ host: "github.com", login: "octo", storage: "keyring" }]);
-  assert.equal(s.insecureStorage, false);
-  assert.deepEqual(gh.argv()[1], ["auth", "status"]);
+test(
+  "probe et authStatus via la fausse CLI : version, compte, stockage, jeton jamais exposé",
+  { skip: process.platform === "win32" && "fausse CLI gh en /bin/sh (POSIX)" },
+  async (t) => {
+    const fx = await makeFixture(t);
+    const gh = fakeGh(fx.root);
+    const broker = fx.broker({ ghPath: gh.path });
+    const p = await broker.probe();
+    assert.equal(p.available, true);
+    assert.equal(p.version, "2.99.0");
+    assert.equal(p.verifiedAgainstRealCli, false);
+    const s = await broker.authStatus();
+    assert.equal(s.state, "authenticated");
+    assert.deepEqual(s.accounts, [{ host: "github.com", login: "octo", storage: "keyring" }]);
+    assert.equal(s.insecureStorage, false);
+    assert.deepEqual(gh.argv()[1], ["auth", "status"]);
 
-  const fx2 = await makeFixture(t);
-  const leaky = fakeGh(fx2.root, {
-    authOutput: `github.com\n  ✓ Logged in to github.com as octo (/home/u/.config/gh/hosts.yml)\n  - Token: gho_${"Z".repeat(36)}\n`,
-  });
-  const s2 = await fx2.broker({ ghPath: leaky.path }).authStatus();
-  assert.equal(s2.insecureStorage, true);
-  assert.ok(!s2.output.includes("Z".repeat(36)), "jeton expurgé");
+    const fx2 = await makeFixture(t);
+    const leaky = fakeGh(fx2.root, {
+      authOutput: `github.com\n  ✓ Logged in to github.com as octo (/home/u/.config/gh/hosts.yml)\n  - Token: gho_${"Z".repeat(36)}\n`,
+    });
+    const s2 = await fx2.broker({ ghPath: leaky.path }).authStatus();
+    assert.equal(s2.insecureStorage, true);
+    assert.ok(!s2.output.includes("Z".repeat(36)), "jeton expurgé");
 
-  const fx3 = await makeFixture(t);
-  const out = fakeGh(fx3.root, {
-    authOutput: "You are not logged into any GitHub hosts. To log in, run: gh auth login\n",
-    authCode: 1,
-  });
-  assert.equal((await fx3.broker({ ghPath: out.path }).authStatus()).state, "unauthenticated");
-});
+    const fx3 = await makeFixture(t);
+    const out = fakeGh(fx3.root, {
+      authOutput: "You are not logged into any GitHub hosts. To log in, run: gh auth login\n",
+      authCode: 1,
+    });
+    assert.equal((await fx3.broker({ ghPath: out.path }).authStatus()).state, "unauthenticated");
+  },
+);
 
 test("push refusé si la config locale du dépôt définit une commande (core.sshCommand) : rien n'est lancé", async (t) => {
   const { execFileSync } = await import("node:child_process");

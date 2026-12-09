@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { GitBroker, isGitError, type GitErrorCode } from "../src/index.ts";
 import { AUTHOR, g, GIT, head, makeRepo, write } from "./helpers.ts";
 
@@ -43,8 +43,8 @@ test("création / suppression d'un worktree isolé hors du dépôt principal", a
   const wt = await fx.broker.createTaskWorktree(fx.repo, "T-1", "main");
   assert.equal(wt.branch, "nexus/task-T-1");
   assert.equal(wt.baseCommit, await head(fx, fx.repo));
-  assert.ok(wt.path.startsWith(fx.wtRoot + "/"), wt.path);
-  assert.ok(!wt.path.startsWith(fx.repo + "/"));
+  assert.ok(wt.path.startsWith(fx.wtRoot + sep), wt.path);
+  assert.ok(!wt.path.startsWith(fx.repo + sep));
   assert.equal(readFileSync(join(wt.path, "README.md"), "utf8"), "# fixture\n");
   assert.equal(await fx.broker.currentBranch(wt.path), "nexus/task-T-1");
   assert.equal(await fx.broker.currentBranch(fx.repo), "main", "le dépôt principal reste sur sa branche");
