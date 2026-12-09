@@ -85,8 +85,27 @@ jobs:
       - name: Tests portables
         run: pnpm run test:portable
       # `make` (qui empaquette d'abord) : l'installeur Windows est construit à chaque PR, pas découvert à la release.
-      - name: Paquets puis E2E de sécurité sur l'application empaquetée
+      - name: Paquets (installeur Windows, archives)
         working-directory: apps/desktop
+        run: pnpm run make
+      # Diagnostic : l'application empaquetée démarre-t-elle seule (hors Playwright) ? Sortie et état après 25 s.
+      - name: Démarrage de l'application empaquetée (diagnostic)
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop
+        shell: pwsh
         run: |
-          pnpm run make
-          node --test --test-concurrency=1 e2e/security.e2e.ts
+          $exe = Get-ChildItem -Recurse -Filter nexus-ai.exe out | Where-Object { $_.FullName -notmatch 'make' } | Select-Object -First 1
+          Write-Host "exécutable : $($exe.FullName)"
+          $env:NEXUS_USER_DATA_DIR = Join-Path $env:RUNNER_TEMP 'nexus-diag'
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList '--enable-logging=stderr','--v=0' -PassThru -RedirectStandardOutput diag-out.txt -RedirectStandardError diag-err.txt
+          Start-Sleep -Seconds 25
+          Write-Host "processus vivant : $(-not $p.HasExited)"
+          if ($p.HasExited) { Write-Host "code de sortie : $($p.ExitCode)" }
+          Get-Process | Where-Object { $_.ProcessName -like 'nexus*' -or $_.ProcessName -like 'WerFault*' } | Format-Table ProcessName, Id, MainWindowTitle -AutoSize | Out-String | Write-Host
+          Write-Host '--- stdout ---'; Get-Content diag-out.txt -ErrorAction SilentlyContinue | Select-Object -Last 60
+          Write-Host '--- stderr ---'; Get-Content diag-err.txt -ErrorAction SilentlyContinue | Select-Object -Last 80
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+      - name: E2E de sécurité sur l'application empaquetée
+        working-directory: apps/desktop
+        timeout-minutes: 12
+        run: node --test --test-concurrency=1 e2e/security.e2e.ts
