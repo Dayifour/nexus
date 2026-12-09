@@ -25,7 +25,7 @@ function removeDir(d: string): void {
 
 type Env = { dir: string; db: string; repo: string };
 
-function env(t: TestContext): Env {
+function env(_t: TestContext): Env {
   const dir = mkdtempSync(join(tmpdir(), "nexus-domain-"));
   removeLater(dir);
   const repo = join(dir, "repo");

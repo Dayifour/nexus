@@ -1,16 +1,7 @@
 // Git broker sur de vrais dépôts temporaires : worktrees isolés, concurrence, conflits (AC-03), merge approuvé.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import {
-  closeSync,
-  existsSync,
-  ftruncateSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-  writeSync,
-} from "node:fs";
+import { closeSync, existsSync, ftruncateSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { join, sep } from "node:path";
 import { GitBroker, isGitError, type GitErrorCode } from "../src/index.ts";
 import { AUTHOR, g, GIT, head, makeRepo, write } from "./helpers.ts";

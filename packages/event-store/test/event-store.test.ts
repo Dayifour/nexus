@@ -28,7 +28,7 @@ function removeDir(d: string): void {
   }
 }
 
-function dbPath(t: { after: (fn: () => void) => void }): string {
+function dbPath(_t: { after: (fn: () => void) => void }): string {
   const dir = mkdtempSync(join(tmpdir(), "nexus-es-"));
   removeLater(dir);
   return join(dir, "nexus.db");

@@ -46,7 +46,7 @@ function testCipher(): Cipher {
   };
 }
 
-function setup(t: TestContext) {
+function setup(_t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "nexus-secrets-"));
   removeLater(dir);
   const vault = new SecretVault(join(dir, "secrets.json"), testCipher());
