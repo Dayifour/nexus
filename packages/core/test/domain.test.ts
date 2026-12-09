@@ -198,7 +198,7 @@ test("approbations AC-08 : utilisateur seul, empreinte du plan, expiration, usag
     "plan modifié",
   );
   await assert.rejects(
-    core.approvals.consume(req.approvalId, "vercel_deploy_production", plan, SYSTEM),
+    core.approvals.consume(req.approvalId, "github_pr_create", plan, SYSTEM),
     isCode("policy_denied"),
   );
   await core.approvals.consume(req.approvalId, "git_push", plan, SYSTEM);
@@ -220,8 +220,8 @@ test("politique : matrice des permissions, mode autonome, sandbox", () => {
   const ctx = { sandboxAvailable: true, authMode: "api-key" as const };
   assert.equal(evaluatePolicy("git_force_push", { ...ctx, mode: "sandbox-auto" }).effect, "deny");
   assert.equal(evaluatePolicy("git_push", { ...ctx, mode: "sandbox-auto" }).effect, "require_approval");
-  const prod = evaluatePolicy("vercel_deploy_production", { ...ctx, mode: "manual" });
-  assert.ok(prod.effect === "require_approval" && prod.approvalKind === "confirm_distinct");
+  for (const mode of ["autonomous", "manual", "sandbox-auto"] as const)
+    assert.equal(evaluatePolicy("vercel_deploy_production", { ...ctx, mode }).effect, "deny", "déploiement retiré");
   assert.equal(evaluatePolicy("file_write", { ...ctx, mode: "sandbox-auto" }).effect, "allow");
   assert.equal(evaluatePolicy("file_write", { ...ctx, mode: "read-only" }).effect, "deny");
   assert.equal(

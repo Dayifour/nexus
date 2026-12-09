@@ -32,7 +32,7 @@ Sandbox and PID-namespace tests need `bwrap`, `socat` and unprivileged user name
 - **Zod at the IPC boundary**: every channel is declared in `packages/contracts/src/ipc.ts`; the renderer is untrusted.
 - **No `shell: true`, no concatenated command strings.** Spawn through `@nexus/process-supervisor` (absolute binary,
   argument array, built environment). Git through `@nexus/git`, GitHub through `@nexus/github`.
-- Sensitive actions (merge, push, PR, deploy) need a native confirmation dialog in main.
+- Sensitive actions (merge, push, PR) need a native confirmation dialog in main.
 - Erasable TypeScript only (no `enum`, `namespace`, parameter properties); relative imports end in `.ts`.
 - Lint/format: oxlint + oxfmt (`pnpm run lint`). Pinned dependency versions; record the licence of any new dependency.
 - No secrets in the repo, tests or logs; fixtures use obviously fake values. Say when a result comes from fixtures, not real CLIs.

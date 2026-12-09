@@ -28,8 +28,9 @@ export function evaluatePolicy(action: SensitiveAction, ctx: PolicyContext): Pol
   // Invariants indépendants du mode (matrice : refus par défaut, confirmation toujours distincte).
   if (action === "git_force_push" || action === "remote_branch_delete")
     return deny("force-push/suppression distante : refus par défaut (hors MVP)");
-  if (action === "vercel_deploy_production")
-    return ask("production : confirmation spécifique, toujours distincte", "confirm_distinct");
+  // Déploiement retiré : ces actions ne subsistent que pour relire le journal, jamais pour être accordées.
+  if (action === "vercel_deploy_preview" || action === "vercel_deploy_production")
+    return deny("déploiement retiré de Nexus : action historique, refusée");
   if (action === "git_push" || action === "github_pr_create")
     return ask("action distante : confirmation avec aperçu destination/commits");
   if (action === "merge_to_main") return ask("aucun merge silencieux (ADR-008) : revue humaine");
@@ -46,11 +47,9 @@ export function evaluatePolicy(action: SensitiveAction, ctx: PolicyContext): Pol
       return deny(`read-only : ${action} interdit`);
     case "manual":
       if (action === "file_write") return allow("manual : écriture du worktree après assignation explicite");
-      if (action === "vercel_deploy_preview") return ask("preview Vercel : consentement");
       return ask(`manual : ${action} soumis à validation humaine`);
     case "notify":
       if (action === "file_write" || action === "command_exec") return ask(`notify : ${action} notifié`, "notify");
-      if (action === "vercel_deploy_preview") return ask("preview Vercel : consentement");
       return ask(`notify : ${action} confirmé`);
     case "sandbox-auto":
       if (action === "file_write" || action === "command_exec")
@@ -58,7 +57,6 @@ export function evaluatePolicy(action: SensitiveAction, ctx: PolicyContext): Pol
       if (action === "network_egress") return allow("sandbox-auto : egress limité à l'allowlist du proxy");
       if (action === "dependency_install")
         return ask("installation de dépendance réseau : confirmation selon politique");
-      if (action === "vercel_deploy_preview") return ask("preview Vercel : consentement selon politique");
       return ask(`sandbox-auto : ${action} confirmé`);
   }
 }

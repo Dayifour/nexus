@@ -46,6 +46,7 @@ export const SensitiveAction = z.enum([
   "git_force_push",
   "github_pr_create",
   "remote_branch_delete",
+  // Historique : le déploiement a été retiré ; ces valeurs restent pour relire les anciennes approbations du journal.
   "vercel_deploy_preview",
   "vercel_deploy_production",
   "dependency_install",
