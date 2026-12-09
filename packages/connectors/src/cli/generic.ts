@@ -1,5 +1,6 @@
 // Adaptateur CLI générique (FR-005) pour les CLI sans flux structuré vérifié (Gemini, Hermes, OpenCode, Qwen…).
-// Chaque ligne de sortie devient un événement `output` ; un code de sortie 0 termine la tâche. Maturité `beta` :
+// Chaque ligne de sortie devient un événement `output` (OpenCode : flux JSON, voir opencode.ts) ; un code de sortie 0
+// termine la tâche. Maturité `beta` :
 // aucune capacité n'est revendiquée au-delà de « chat » tant qu'elle n'a pas été testée contre la version réelle.
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,6 +10,7 @@ import { probeCli, type ProbeContext, type Runner } from "../probe.ts";
 import type { CliSignature } from "../signatures.ts";
 import { refuse } from "./claude.ts";
 import { hermesScope, parseHermesSessionId } from "./hermes.ts";
+import { createOpenCodeNormalizer } from "./opencode.ts";
 import { runCliTask, type OutputNormalizer } from "./run-cli.ts";
 
 /** Taille maximale d'une consigne passée en argument (marge sous la limite Linux de 128 Kio par argument). */
@@ -56,7 +58,15 @@ export const GENERIC_INVOCATIONS: Record<string, Omit<GenericCliConfig, "signatu
   // Vérifié en réel (OpenCode 1.19) : fichier créé, code 0. Lecture seule : agent intégré `plan` (éditions refusées).
   // `--auto` (aide de `opencode run` 1.19) : en exécution non interactive, personne ne peut répondre à une demande
   // d'autorisation « ask » ; même règle que `--yolo` pour Gemini et Qwen.
-  "opencode-cli": { args: ["run"], promptVia: "last-arg", freeArgs: ["--auto"], readOnlyArgs: ["--agent", "plan"] },
+  // Flux JSON (`--format json`) : chaque événement porte l'identifiant de session, d'où la reprise native
+  // (`--session <id>`, vérifiée en réel avec OpenCode 1.19).
+  "opencode-cli": {
+    args: ["run", "--format", "json"],
+    promptVia: "last-arg",
+    freeArgs: ["--auto"],
+    readOnlyArgs: ["--agent", "plan"],
+    resumeArgs: (id) => ["--session", id],
+  },
   // Options vérifiées dans l'aide des versions installées (Gemini CLI 0.63, Qwen Code 0.25) ; exécution réelle
   // en attente de la connexion de l'utilisateur (sans connexion : code 41 pour Gemini, 1 pour Qwen).
   // `--skip-trust` : sans lui, Gemini ignore `--yolo` dans un dossier « non approuvé » et n'écrit rien (ouvrir le
@@ -196,28 +206,32 @@ export class GenericCliConnector implements AgentConnector {
     let started = false;
     const hermes = this.manifest.id === "hermes-cli";
     const text = createPlainTextNormalizer(hermes ? { sessionId: parseHermesSessionId } : {});
-    const normalizer: OutputNormalizer = {
-      ...text,
-      onStdout(line, seq) {
-        if (!started) {
-          started = true;
-          seq.emit({ kind: "started" });
-        }
-        text.onStdout(line, seq);
-      },
-      // « started » toujours en premier, même si la CLI écrit d'abord sur stderr.
-      onStderr(line, seq) {
-        if (!started) {
-          started = true;
-          seq.emit({ kind: "started" });
-        }
-        text.onStderr?.(line, seq);
-      },
-      finish(exit, seq) {
-        if (!started) seq.emit({ kind: "started" });
-        text.finish(exit, seq);
-      },
-    };
+    // OpenCode : flux JSON structuré (« started » porte déjà l'identifiant de session).
+    const normalizer: OutputNormalizer =
+      this.manifest.id === "opencode-cli"
+        ? createOpenCodeNormalizer()
+        : {
+            ...text,
+            onStdout(line, seq) {
+              if (!started) {
+                started = true;
+                seq.emit({ kind: "started" });
+              }
+              text.onStdout(line, seq);
+            },
+            // « started » toujours en premier, même si la CLI écrit d'abord sur stderr.
+            onStderr(line, seq) {
+              if (!started) {
+                started = true;
+                seq.emit({ kind: "started" });
+              }
+              text.onStderr?.(line, seq);
+            },
+            finish(exit, seq) {
+              if (!started) seq.emit({ kind: "started" });
+              text.finish(exit, seq);
+            },
+          };
     const mcp: { args?: string[]; env: Record<string, string>; cleanup: () => void } | undefined = hermes
       ? hermesScope({
           servers: req.mcpServers,
