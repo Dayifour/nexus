@@ -114,7 +114,8 @@ async function setup(t: TestContext, opts: { sandbox?: boolean } = {}) {
   // Agent très lent : sert à vérifier qu'un arrêt n'attend pas la fin de son travail.
   writeFileSync(
     join(bin, "fakeslow"),
-    '#!/bin/sh\n[ "$1" = --version ] && { echo fakeslow 1.0.0; exit 0; }\nexec sleep 120\n',
+    // Consigne reçue consignée (le test de reprise vérifie ce que l'agent reçoit à la relance).
+    `#!/bin/sh\n[ "$1" = --version ] && { echo fakeslow 1.0.0; exit 0; }\ncat >> ${JSON.stringify(join(root, "slow-prompts.log"))}\necho "=====" >> ${JSON.stringify(join(root, "slow-prompts.log"))}\necho "Travail en cours"\nexec sleep 120\n`,
   );
   chmodSync(join(bin, "fakeslow"), 0o755);
   const slow = mk("fake-slow", "Fake Slow", "fakeslow", false);
@@ -423,6 +424,34 @@ test("Arrêt d'urgence : l'orchestre s'arrête aussitôt, aucune tâche ne reste
   await new Promise((r) => setTimeout(r, 1500));
   const d = await call("orchestra.get", { missionId });
   assert.ok(!d.tasks.some((x) => x.status === "running" || x.status === "queued"), JSON.stringify(d.tasks));
+});
+
+test("Relance après un arrêt : la tâche annulée reprend avec son contexte, sans repartir de zéro", async (t) => {
+  const { repo, root, call } = await setup(t);
+  const p = await call("projects.open", { rootPath: repo });
+  const { missionId } = await call("orchestra.start", {
+    projectId: p.projectId,
+    goal: "Travail interrompu puis repris",
+    leadConnectorId: "fake-lead",
+    memberConnectorIds: ["fake-slow"],
+    mode: "supervised",
+    autonomy: "full",
+    maxParallel: 1,
+  });
+  const log = join(root, "slow-prompts.log");
+  const prompts = () => (existsSync(log) ? readFileSync(log, "utf8").split("=====\n").filter(Boolean) : []);
+  await until(() => prompts().length === 1);
+  await call("orchestra.stop", { missionId });
+  await until(async () => (await call("orchestra.get", { missionId })).phase === "stopped", 15_000);
+  const api = (await call("orchestra.get", { missionId })).tasks.find((x) => x.key === "api")!;
+  assert.equal(api.status, "cancelled");
+  await call("orchestra.resume", { missionId });
+  await until(() => prompts().length === 2);
+  const second = prompts()[1]!;
+  assert.match(second, /CONTEXTE RECONSTRUIT/, "reprise avec contexte (CLI sans reprise native)");
+  assert.match(second, /Travail en cours/, "sorties de la session précédente transmises");
+  await call("orchestra.stop", { missionId });
+  await until(async () => (await call("orchestra.get", { missionId })).phase === "stopped", 15_000);
 });
 
 test("Orchestre : agent défaillant → raison affichée, tâches réattribuées à un autre agent, objectif atteint", async (t) => {
