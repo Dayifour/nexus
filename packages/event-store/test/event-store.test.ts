@@ -16,8 +16,17 @@ import { projectsProjector } from "./fixtures/projects-projector.ts";
 const TEMP_DIRS: string[] = [];
 const removeLater = (dir: string): void => void TEMP_DIRS.push(dir);
 afterAll(() => {
-  for (const d of TEMP_DIRS) rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+  for (const d of TEMP_DIRS) removeDir(d);
 });
+/** Windows : libsql peut garder un descripteur au-delà de `close()` ; un reste de dossier temporaire y est toléré. */
+function removeDir(d: string): void {
+  try {
+    rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (process.platform !== "win32" || (code !== "EPERM" && code !== "EBUSY")) throw e;
+  }
+}
 
 function dbPath(t: { after: (fn: () => void) => void }): string {
   const dir = mkdtempSync(join(tmpdir(), "nexus-es-"));
