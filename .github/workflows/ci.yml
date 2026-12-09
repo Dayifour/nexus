@@ -84,8 +84,9 @@ jobs:
         run: pnpm run typecheck
       - name: Tests portables
         run: pnpm run test:portable
-      - name: Application empaquetée puis E2E de sécurité
+      # `make` (qui empaquette d'abord) : l'installeur Windows est construit à chaque PR, pas découvert à la release.
+      - name: Paquets puis E2E de sécurité sur l'application empaquetée
         working-directory: apps/desktop
         run: |
-          pnpm exec electron-forge package
+          pnpm run make
           node --test --test-concurrency=1 e2e/security.e2e.ts
