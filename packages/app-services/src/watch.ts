@@ -1,5 +1,5 @@
 // Surveillance de l'arborescence d'un projet (explorateur en direct), regroupée et bornée.
-import { existsSync, readdirSync, statSync, watch, type FSWatcher } from "node:fs";
+import { existsSync, readdirSync, realpathSync, statSync, watch, type FSWatcher } from "node:fs";
 import { join } from "node:path";
 
 const IGNORED_SEGMENTS = new Set([".git", "node_modules", ".vite", "dist", "out", ".next", "coverage", ".turbo"]);
@@ -16,6 +16,13 @@ export class ProjectWatcher {
 
   watch(projectId: string, root: string): void {
     if (this.#watchers.has(projectId)) return;
+    // Windows : un chemin court 8.3 (« RUNNER~1 ») fait échouer une assertion de libuv dans fs.watch et ARRÊTE le
+    // processus (constaté en CI). Le chemin long canonique est surveillé ; les chemins émis restent relatifs.
+    try {
+      root = realpathSync.native(root);
+    } catch {
+      /* dossier disparu : la surveillance échouera plus bas, sans conséquence */
+    }
     // Un seul projet ouvert à la fois : la surveillance du projet précédent est libérée (descripteurs inotify).
     for (const id of [...this.#watchers.keys()]) this.unwatch(id);
     let pending = new Map<string, FsChange>();
