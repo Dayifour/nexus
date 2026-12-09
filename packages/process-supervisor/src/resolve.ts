@@ -8,7 +8,7 @@ export type ResolveRejection = { dir: string; reason: "world_writable" | "not_re
 
 /**
  * Cherche `name` dans les entrées ABSOLUES de `pathEnv` (les entrées relatives ou vides, qui désignent le dossier
- * courant, sont ignorées). Un exécutable modifiable par tous est refusé.
+ * courant, sont ignorées). Un exécutable modifiable par tous est refusé (POSIX).
  */
 export function resolveExecutable(
   name: string,
@@ -50,7 +50,9 @@ export function resolveExecutable(
       onReject({ dir, reason: "not_regular_file" });
       continue;
     }
-    if (st.mode & 0o002) {
+    // Windows : pas de modes POSIX (Node rapporte 0666 pour tout fichier) ; la protection vient des ACL. Sans cette
+    // exception, AUCUN exécutable n'y serait jamais trouvé (constaté en CI : git introuvable).
+    if (process.platform !== "win32" && st.mode & 0o002) {
       onReject({ dir, reason: "world_writable" });
       continue;
     }
