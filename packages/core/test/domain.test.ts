@@ -1,4 +1,4 @@
-import { test, type TestContext } from "node:test";
+import { test, after as afterAll, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,11 +6,19 @@ import { join } from "node:path";
 import { DomainError, NexusCore, OWNER, SYSTEM, evaluatePolicy, type ExecutionEnvironment } from "../src/index.ts";
 import { FakeConnector } from "./fixtures/fake-connector.ts";
 
+// Dossiers temporaires supprimés après TOUS les tests du fichier : les crochets `t.after` s'exécutent dans l'ordre
+// d'enregistrement, donc avant la fermeture de la base ; sous Windows, un fichier encore ouvert ne se supprime pas.
+const TEMP_DIRS: string[] = [];
+const removeLater = (dir: string): void => void TEMP_DIRS.push(dir);
+afterAll(() => {
+  for (const d of TEMP_DIRS) rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+});
+
 type Env = { dir: string; db: string; repo: string };
 
 function env(t: TestContext): Env {
   const dir = mkdtempSync(join(tmpdir(), "nexus-domain-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  removeLater(dir);
   const repo = join(dir, "repo");
   mkdirSync(repo);
   return { dir, db: join(dir, "nexus.db"), repo };
@@ -408,7 +416,7 @@ test("FR-025 : export du projet (secrets expurgés), import dans une base vierge
   assert.ok(!JSON.stringify(archive).includes(secret), "aucun secret dans l'archive");
 
   const other = mkdtempSync(join(tmpdir(), "nexus-import-"));
-  t.after(() => rmSync(other, { recursive: true, force: true }));
+  removeLater(other);
   const target = await NexusCore.open({ dbFile: join(other, "nexus.db") });
   t.after(() => target.close());
   const tampered = structuredClone(archive);

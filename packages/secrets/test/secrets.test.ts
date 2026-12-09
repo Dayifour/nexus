@@ -1,5 +1,5 @@
 // T-015 — coffre, broker et test de fuite « rouge/vert » (AC-09, NFR-008).
-import { test, type TestContext } from "node:test";
+import { test, after as afterAll, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
@@ -8,6 +8,14 @@ import { join } from "node:path";
 import { runProcess } from "@nexus/process-supervisor";
 import { NexusCore, OWNER } from "@nexus/core";
 import { InsecureBackendError, SecretAccessDenied, SecretBroker, SecretVault, type Cipher } from "../src/index.ts";
+
+// Dossiers temporaires supprimés après TOUS les tests du fichier : les crochets `t.after` s'exécutent dans l'ordre
+// d'enregistrement, donc avant la fermeture de la base ; sous Windows, un fichier encore ouvert ne se supprime pas.
+const TEMP_DIRS: string[] = [];
+const removeLater = (dir: string): void => void TEMP_DIRS.push(dir);
+afterAll(() => {
+  for (const d of TEMP_DIRS) rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+});
 
 /** Chiffrement de TEST (AES-256-GCM, clé éphémère) ; en production : Electron safeStorage (coffre de l'OS). */
 function testCipher(): Cipher {
@@ -31,7 +39,7 @@ function testCipher(): Cipher {
 
 function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "nexus-secrets-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  removeLater(dir);
   const vault = new SecretVault(join(dir, "secrets.json"), testCipher());
   return { dir, vault, broker: new SecretBroker(vault) };
 }
@@ -48,7 +56,8 @@ test("coffre : fichier 0600, aucune valeur en clair sur disque, métadonnées sa
   const { dir, vault } = setup(t);
   vault.set("openai:pro", FIXTURE_KEY, { label: "OpenAI Pro", purposes: ["connector:openai-api"] });
   const file = join(dir, "secrets.json");
-  assert.equal(statSync(file).mode & 0o777, 0o600);
+  // Windows : pas de modes POSIX (Node y rapporte 0666) ; le fichier est protégé par les ACL du profil utilisateur.
+  if (process.platform !== "win32") assert.equal(statSync(file).mode & 0o777, 0o600);
   assert.ok(!readFileSync(file, "utf8").includes(FIXTURE_KEY));
   assert.ok(!JSON.stringify(vault.list()).includes(FIXTURE_KEY));
   assert.deepEqual(vault.metadata("openai:pro").purposes, ["connector:openai-api"]);

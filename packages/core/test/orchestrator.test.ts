@@ -1,4 +1,4 @@
-import { test, type TestContext } from "node:test";
+import { test, after as afterAll, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,6 +14,14 @@ import {
   type RoutableAgent,
 } from "../src/index.ts";
 import { FakeConnector } from "./fixtures/fake-connector.ts";
+
+// Dossiers temporaires supprimés après TOUS les tests du fichier : les crochets `t.after` s'exécutent dans l'ordre
+// d'enregistrement, donc avant la fermeture de la base ; sous Windows, un fichier encore ouvert ne se supprime pas.
+const TEMP_DIRS: string[] = [];
+const removeLater = (dir: string): void => void TEMP_DIRS.push(dir);
+afterAll(() => {
+  for (const d of TEMP_DIRS) rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+});
 
 const PLAN = {
   schemaVersion: 1,
@@ -158,7 +166,7 @@ async function setup(
   answer = `Plan proposé :\n${JSON.stringify(PLAN)}\nBonne chance.`,
 ) {
   const dir = mkdtempSync(join(tmpdir(), "nexus-orch-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  removeLater(dir);
   const repo = join(dir, "repo");
   mkdirSync(repo);
   const sup = new PlanningConnector(answer);

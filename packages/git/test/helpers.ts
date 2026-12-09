@@ -7,7 +7,10 @@ import { dirname, join } from "node:path";
 import { runProcess } from "@nexus/process-supervisor";
 import { GitBroker, locateGit } from "../src/index.ts";
 
-export const GIT = locateGit("/usr/bin:/bin:/usr/local/bin");
+export const GIT = locateGit(
+  // Windows : Git for Windows n'est pas dans un dossier système fixe ; il est cherché dans le PATH.
+  process.platform === "win32" ? (process.env.PATH ?? "") : "/usr/bin:/bin:/usr/local/bin",
+);
 export const AUTHOR = { name: "Nexus Test", email: "test@nexus.invalid" };
 
 export type Fixture = { root: string; repo: string; home: string; wtRoot: string; broker: GitBroker };

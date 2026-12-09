@@ -1,9 +1,17 @@
-import { test } from "node:test";
+import { test, after as afterAll } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DomainError, NexusCore, OWNER } from "../src/index.ts";
+
+// Dossiers temporaires supprimés après TOUS les tests du fichier : les crochets `t.after` s'exécutent dans l'ordre
+// d'enregistrement, donc avant la fermeture de la base ; sous Windows, un fichier encore ouvert ne se supprime pas.
+const TEMP_DIRS: string[] = [];
+const removeLater = (dir: string): void => void TEMP_DIRS.push(dir);
+afterAll(() => {
+  for (const d of TEMP_DIRS) rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+});
 
 async function setup(t: { after: (fn: () => unknown) => void }) {
   const dir = mkdtempSync(join(tmpdir(), "nexus-core-"));
@@ -17,7 +25,7 @@ async function setup(t: { after: (fn: () => unknown) => void }) {
 
 test("création de projet : dossier valide, dépôt Git détecté, persistance après réouverture (UC-05)", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "nexus-core-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  removeLater(dir);
   const repo = join(dir, "repo");
   mkdirSync(join(repo, ".git"), { recursive: true });
   const db = join(dir, "nexus.db");

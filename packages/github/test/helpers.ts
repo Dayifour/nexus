@@ -10,7 +10,10 @@ import { locateGit } from "@nexus/git";
 import { runProcess, type RunOptions, type RunResult } from "@nexus/process-supervisor";
 import { GitHubBroker, type GitHubBrokerOptions } from "../src/index.ts";
 
-export const GIT = locateGit("/usr/bin:/bin:/usr/local/bin");
+export const GIT = locateGit(
+  // Windows : Git for Windows n'est pas dans un dossier système fixe ; il est cherché dans le PATH.
+  process.platform === "win32" ? (process.env.PATH ?? "") : "/usr/bin:/bin:/usr/local/bin",
+);
 export const PATH_ENV = "/usr/bin:/bin";
 
 export type Fixture = {
