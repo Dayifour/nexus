@@ -184,9 +184,10 @@ const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "-M"] as con
 type RunGitOpts = { env?: Record<string, string>; stdin?: string; ok?: readonly number[]; timeoutMs?: number };
 type GitOut = { code: number; stdout: string; stderr: string };
 
+// `.native` : sous Windows, chemins longs canoniques (jamais « RUNNER~1 »), comme ceux que renvoie git.
 const real = (p: string): string => {
   try {
-    return realpathSync(p);
+    return realpathSync.native(p);
   } catch {
     throw new GitError("NOT_A_REPOSITORY", "chemin introuvable");
   }
@@ -312,7 +313,7 @@ export class GitBroker {
 
   private rootReal(): string | null {
     try {
-      return realpathSync(this.worktreesRoot);
+      return realpathSync.native(this.worktreesRoot);
     } catch {
       return null;
     }
@@ -345,7 +346,7 @@ export class GitBroker {
     let back: string;
     try {
       back = readFileSync(join(info.gitDir, "gitdir"), "utf8").trim();
-      back = realpathSync(isAbsolute(back) ? back : join(info.gitDir, back));
+      back = realpathSync.native(isAbsolute(back) ? back : join(info.gitDir, back));
     } catch {
       throw forged();
     }
@@ -530,7 +531,7 @@ export class GitBroker {
     const info = await this.requireMain(repo);
 
     mkdirSync(this.worktreesRoot, { recursive: true, mode: 0o700 });
-    const root = realpathSync(this.worktreesRoot);
+    const root = realpathSync.native(this.worktreesRoot);
     if (isInside(root, info.top) || isInside(root, info.commonDir)) {
       throw new GitError("WORKTREE_ROOT_INSIDE_REPO", "le dossier des worktrees doit être hors du dépôt principal");
     }
@@ -546,7 +547,7 @@ export class GitBroker {
     await this.git(info.top, ["worktree", "add", "--quiet", "-b", branch, "--", target, baseCommit], {
       timeoutMs: Math.max(this.timeoutMs, 120_000),
     });
-    return { path: realpathSync(target), branch, baseCommit };
+    return { path: realpathSync.native(target), branch, baseCommit };
   }
 
   private taskWorktreePath(root: string, top: string, taskId: string): string {
@@ -569,13 +570,13 @@ export class GitBroker {
     });
     if (exists.code !== 0) return (await this.createTaskWorktree(info.top, taskId, baseRef)).path;
     mkdirSync(this.worktreesRoot, { recursive: true, mode: 0o700 });
-    const target = this.taskWorktreePath(realpathSync(this.worktreesRoot), info.top, taskId);
+    const target = this.taskWorktreePath(realpathSync.native(this.worktreesRoot), info.top, taskId);
     if (existsSync(target)) throw new GitError("WORKTREE_EXISTS", `worktree déjà présent pour la tâche ${taskId}`);
     mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
     await this.git(info.top, ["worktree", "add", "--quiet", "--", target, branch], {
       timeoutMs: Math.max(this.timeoutMs, 120_000),
     });
-    return realpathSync(target);
+    return realpathSync.native(target);
   }
 
   async listTaskWorktrees(repo: string): Promise<{ path: string; branch: string | null }[]> {
@@ -603,7 +604,7 @@ export class GitBroker {
     const info = await this.requireMain(repo);
     if (typeof worktreePath !== "string" || !isAbsolute(worktreePath))
       throw new GitError("INVALID_PATH", "chemin absolu requis");
-    const wanted = existsSync(worktreePath) ? realpathSync(worktreePath) : worktreePath;
+    const wanted = existsSync(worktreePath) ? realpathSync.native(worktreePath) : worktreePath;
     const entry = (await this.listTaskWorktrees(info.top)).find((w) => w.path === wanted);
     if (!entry) throw new GitError("NOT_TASK_WORKTREE", "worktree inconnu ou non géré par Nexus");
     await this.git(info.top, ["worktree", "remove", ...(opts.force ? ["--force"] : []), "--", entry.path]);

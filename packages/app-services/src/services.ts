@@ -386,7 +386,7 @@ export class AppServices {
         );
       workspace = await this.git.ensureTaskWorktree(project.rootPath, taskId, "HEAD");
     }
-    workspace = realpathSync(workspace);
+    workspace = realpathSync.native(workspace);
     // Autonome : l'agent écrit dans le projet lui-même. Une photographie prise au premier lancement de la tâche permet
     // d'afficher ensuite exactement ce qu'il a changé (onglet Changements). Échec non bloquant : la session démarre.
     if (!shared && mode === "autonomous" && project.isGitRepository && this.git) {
@@ -423,7 +423,7 @@ export class AppServices {
       };
     }
     // Plusieurs agents peuvent partager un dossier (Orchestre) : le profil réseau est celui du binaire lancé.
-    const real = (p: string) => (existsSync(p) ? realpathSync(p) : p);
+    const real = (p: string) => (existsSync(p) ? realpathSync.native(p) : p);
     const byBinary = this.#inventory.find((r) => r.path && real(r.path) === real(o.file))?.connectorId;
     return runInSandbox(o, {
       caps: this.sandbox,
