@@ -57,5 +57,35 @@ jobs:
       - name: Application empaquetée puis E2E (sécurité + interface)
         run: |
           cd apps/desktop
-          npx electron-forge package
+          pnpm exec electron-forge package
           xvfb-run -a node --test --test-concurrency=1 e2e/security.e2e.ts e2e/ui.e2e.ts
+
+  # Windows et macOS : la suite complète dépend de Linux (fausses CLI en /bin/sh, bwrap, PID namespace). On exécute
+  # ici les tests portables (contrats, cœur, journal, Git, bus de l'équipe par tube nommé, lanceurs npm .cmd…) puis
+  # l'application empaquetée avec les tests E2E de sécurité, sur les vrais systèmes.
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-14]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - name: Fins de ligne conservées (format et empreintes identiques à Linux)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.18.0"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm run typecheck
+      - name: Tests portables
+        run: pnpm run test:portable
+      - name: Application empaquetée puis E2E de sécurité
+        working-directory: apps/desktop
+        run: |
+          pnpm exec electron-forge package
+          node --test --test-concurrency=1 e2e/security.e2e.ts

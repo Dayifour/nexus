@@ -8,6 +8,7 @@
     "postinstall": "node scripts/fix-node-pty.mjs",
     "start": "pnpm --filter @nexus/desktop run start",
     "test": "pnpm run generate && node --test \"packages/*/test/**/*.test.ts\" && pnpm --filter @nexus/desktop run test",
+    "test:portable": "pnpm run generate && node --test \"packages/app-services/test/claude-transcript.test.ts\" \"packages/app-services/test/interactive-args.test.ts\" \"packages/app-services/test/settings-legacy.test.ts\" \"packages/app-services/test/team-bus-runtime.test.ts\" \"packages/app-services/test/watch.test.ts\" \"packages/connectors-api/test/*.test.ts\" \"packages/contracts/test/*.test.ts\" \"packages/core/test/*.test.ts\" \"packages/event-store/test/*.test.ts\" \"packages/git/test/*.test.ts\" \"packages/github/test/*.test.ts\" \"packages/process-supervisor/test/cmd-shim.test.ts\" \"packages/secrets/test/*.test.ts\" \"packages/usage/test/*.test.ts\" && pnpm --filter @nexus/desktop run test",
     "test:coverage": "node --test --experimental-test-coverage \"packages/*/test/**/*.test.ts\"",
     "typecheck": "pnpm run generate && tsc --noEmit -p tsconfig.json && pnpm --filter @nexus/desktop run typecheck",
     "lint": "oxlint packages apps/desktop/src apps/desktop/e2e apps/desktop/tests tests spikes && oxfmt --check --ignore-path .gitignore packages apps/desktop/src apps/desktop/e2e apps/desktop/tests",
