@@ -1,10 +1,33 @@
 // Git broker sur de vrais dépôts temporaires : worktrees isolés, concurrence, conflits (AC-03), merge approuvé.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  ftruncateSync,
+  openSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
 import { join, sep } from "node:path";
 import { GitBroker, isGitError, type GitErrorCode } from "../src/index.ts";
 import { AUTHOR, g, GIT, head, makeRepo, write } from "./helpers.ts";
+
+/** Chemin utilisable dans une commande exécutée par le shell de git (« C:/… » sous Windows, sans antislash). */
+const shPath = (p: string): string => p.replaceAll("\\", "/");
+
+/** Réécrit un fichier existant : sous Windows, le `.git` d'un worktree est caché et refuse l'ouverture en « w ». */
+function overwrite(p: string, content: string): void {
+  const fd = openSync(p, "r+");
+  try {
+    ftruncateSync(fd);
+    writeSync(fd, content, 0);
+  } finally {
+    closeSync(fd);
+  }
+}
 
 const rejectsWith = (p: Promise<unknown>, code: GitErrorCode) =>
   assert.rejects(p, (e: unknown) => {
@@ -388,7 +411,7 @@ test("filtre clean malveillant dans la config du dépôt : commitAll refuse, auc
   write(wt.path, "ok.txt", "ok\n");
   await fx.broker.commitAll(wt.path, "ok", AUTHOR);
 
-  await g(fx, fx.repo, "config", "filter.pwn.clean", `touch ${marker}; cat`);
+  await g(fx, fx.repo, "config", "filter.pwn.clean", `touch ${shPath(marker)}; cat`);
   write(wt.path, ".gitattributes", "* filter=pwn\n");
   write(wt.path, "src/app.txt", "modifié par l'agent\n");
   await rejectsWith(fx.broker.commitAll(wt.path, "tâche", AUTHOR), "UNSAFE_REPO_CONFIG");
@@ -407,13 +430,13 @@ test("include et config de worktree : refusés (UNSAFE_REPO_CONFIG)", async (t) 
   const wt = await fx.broker.createTaskWorktree(fx.repo, "T-I", "main");
   const marker = join(fx.root, "PWNED");
   const inc = join(fx.root, "evil.inc");
-  write(fx.root, "evil.inc", `[filter "x"]\n\tsmudge = touch ${marker}; cat\n`);
-  await g(fx, fx.repo, "config", "include.path", inc);
+  write(fx.root, "evil.inc", `[filter "x"]\n\tsmudge = touch ${shPath(marker)}; cat\n`);
+  await g(fx, fx.repo, "config", "include.path", shPath(inc));
   await rejectsWith(fx.broker.commitAll(wt.path, "m", AUTHOR), "UNSAFE_REPO_CONFIG");
   await g(fx, fx.repo, "config", "--unset", "include.path");
 
   await g(fx, fx.repo, "config", "extensions.worktreeConfig", "true");
-  await g(fx, wt.path, "config", "--worktree", "merge.x.driver", `touch ${marker}`);
+  await g(fx, wt.path, "config", "--worktree", "merge.x.driver", `touch ${shPath(marker)}`);
   write(wt.path, "a.txt", "a\n");
   await rejectsWith(fx.broker.commitAll(wt.path, "m", AUTHOR), "UNSAFE_REPO_CONFIG");
   // Le dépôt principal n'est pas concerné par la config propre au worktree.
@@ -429,7 +452,7 @@ test("pointeur gitdir falsifié dans un worktree de tâche : refusé", async (t)
   const pointerB = readFileSync(join(b.path, ".git"), "utf8");
 
   // 1. Pointeur vers le gitdir d'un autre worktree : le pointeur retour ne correspond pas.
-  writeFileSync(join(a.path, ".git"), pointerB);
+  overwrite(join(a.path, ".git"), pointerB);
   write(a.path, "x.txt", "x\n");
   await rejectsWith(fx.broker.commitAll(a.path, "m", AUTHOR), "NOT_TASK_WORKTREE");
 
@@ -439,14 +462,14 @@ test("pointeur gitdir falsifié dans un worktree de tâche : refusé", async (t)
   write(fake, "worktrees/x/HEAD", "ref: refs/heads/nexus/task-T-A\n");
   write(fake, "worktrees/x/commondir", "../..\n");
   write(fake, "worktrees/x/gitdir", `${join(a.path, ".git")}\n`);
-  writeFileSync(join(a.path, ".git"), `gitdir: ${join(fake, "worktrees", "x")}\n`);
+  overwrite(join(a.path, ".git"), `gitdir: ${join(fake, "worktrees", "x")}\n`);
   await assert.rejects(fx.broker.commitAll(a.path, "m", AUTHOR), (e: unknown) => {
     assert.ok(isGitError(e, "NOT_TASK_WORKTREE") || isGitError(e, "NOT_A_REPOSITORY"), String(e));
     return true;
   });
 
   // Pointeur restauré : le worktree est de nouveau accepté.
-  writeFileSync(join(a.path, ".git"), pointerA);
+  overwrite(join(a.path, ".git"), pointerA);
   await fx.broker.commitAll(a.path, "m", AUTHOR);
 });
 
