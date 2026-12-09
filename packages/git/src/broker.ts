@@ -21,7 +21,7 @@ import {
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { resolveExecutable, runProcess, type RunOptions, type RunResult } from "@nexus/process-supervisor";
 import { bound, GitError } from "./errors.ts";
 import { parseNameStatusZ, parsePorcelainZ, splitZ, type FileChange, type StatusEntry } from "./parse.ts";
@@ -183,6 +183,15 @@ const DIFF_FLAGS = ["--no-color", "--no-ext-diff", "--no-textconv", "-M"] as con
 
 type RunGitOpts = { env?: Record<string, string>; stdin?: string; ok?: readonly number[]; timeoutMs?: number };
 type GitOut = { code: number; stdout: string; stderr: string };
+
+/** Chemin écrit par git (« C:/Users/… » sous Windows) ramené à la forme canonique de la plateforme. */
+function fromGitPath(p: string): string {
+  try {
+    return realpathSync.native(p);
+  } catch {
+    return resolve(p);
+  }
+}
 
 // `.native` : sous Windows, chemins longs canoniques (jamais « RUNNER~1 »), comme ceux que renvoie git.
 const real = (p: string): string => {
@@ -587,7 +596,7 @@ export class GitBroker {
     let cur: { path: string; branch: string | null } | null = null;
     for (const field of r.stdout.split("\0")) {
       if (field.startsWith("worktree ")) {
-        cur = { path: field.slice("worktree ".length), branch: null };
+        cur = { path: fromGitPath(field.slice("worktree ".length)), branch: null };
         if (root && isInside(cur.path, root) && cur.path !== root) out.push(cur);
       } else if (field.startsWith("branch refs/heads/") && cur) {
         cur.branch = field.slice("branch refs/heads/".length);
