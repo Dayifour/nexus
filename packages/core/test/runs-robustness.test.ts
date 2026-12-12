@@ -1,6 +1,6 @@
 // Robustesse de l'exécution : échecs de préparation (jamais de tâche bloquée ni de boucle de relance), journal en
 // échec pendant le flux, arrêt limité à une mission, reprise des tâches interrompues.
-import { test, type TestContext } from "node:test";
+import { test, after as afterAll, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -8,9 +8,26 @@ import { join } from "node:path";
 import { NexusCore, OWNER, SYSTEM, schedule, type ExecutionEnvironment } from "../src/index.ts";
 import { FakeConnector } from "./fixtures/fake-connector.ts";
 
+// Dossiers temporaires supprimés après TOUS les tests du fichier : les crochets `t.after` s'exécutent dans l'ordre
+// d'enregistrement, donc avant la fermeture de la base ; sous Windows, un fichier encore ouvert ne se supprime pas.
+const TEMP_DIRS: string[] = [];
+const removeLater = (dir: string): void => void TEMP_DIRS.push(dir);
+afterAll(() => {
+  for (const d of TEMP_DIRS) removeDir(d);
+});
+/** Windows : libsql peut garder un descripteur au-delà de `close()` ; un reste de dossier temporaire y est toléré. */
+function removeDir(d: string): void {
+  try {
+    rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (process.platform !== "win32" || (code !== "EPERM" && code !== "EBUSY")) throw e;
+  }
+}
+
 async function setup(t: TestContext, connectors: FakeConnector[], extra: Partial<ExecutionEnvironment> = {}) {
   const dir = mkdtempSync(join(tmpdir(), "nexus-runs-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  removeLater(dir);
   const repo = join(dir, "repo");
   mkdirSync(repo);
   const core = await NexusCore.open({

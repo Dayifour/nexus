@@ -36,6 +36,7 @@ import {
   hermesUserHome,
   injectHermesMcpServers,
   parseHermesSessionId,
+  createOpenCodeNormalizer,
   mcpConfigFor,
   stripAnsi,
   GenericCliConnector,
@@ -754,4 +755,43 @@ test("Codex : options de sandbox sous forme de configuration pour chaque mode", 
       mode,
     );
   }
+});
+
+test("OpenCode (forme relevée sur 1.19 en réel, identifiants factices) : flux JSON, identifiant de session, reprise native", () => {
+  const out: AgentEvent[] = [];
+  const seq = new EventSequencer(randomUUID(), (e) => out.push(e));
+  const n = createOpenCodeNormalizer();
+  for (const line of readFileSync(join(FIX, "opencode-run-1.19.jsonl"), "utf8").trim().split("\n"))
+    n.onStdout(line, seq);
+  n.finish({ exitCode: 0, signal: null }, seq);
+  assert.deepEqual(
+    out.map((e) => e.kind),
+    ["started", "tool-request", "output", "usage", "completed"],
+  );
+  const id = "ses_fake0000000000000000000001";
+  assert.ok(out[0]?.kind === "started" && out[0].nativeSessionId === id);
+  assert.ok(out.at(-1)?.kind === "completed" && (out.at(-1) as { nativeSessionId?: string }).nativeSessionId === id);
+  assert.ok(!JSON.stringify(out).includes("raisonnement interne"), "raisonnement non exposé");
+  for (const e of out) assert.ok(AgentEvent.safeParse(e).success, JSON.stringify(e));
+  const inv = GENERIC_INVOCATIONS["opencode-cli"]!;
+  assert.deepEqual(inv.args, ["run", "--format", "json"]);
+  assert.deepEqual(inv.resumeArgs?.(id), ["--session", id]);
+});
+
+test("OpenCode : erreur de session (code 1) → échec avec la raison ; identifiant malformé ignoré", () => {
+  const out: AgentEvent[] = [];
+  const seq = new EventSequencer(randomUUID(), (e) => out.push(e));
+  const n = createOpenCodeNormalizer();
+  n.onStdout(
+    JSON.stringify({
+      type: "error",
+      sessionID: "pas un id",
+      error: { name: "APIError", data: { message: "Quota dépassé" } },
+    }),
+    seq,
+  );
+  n.finish({ exitCode: 1, signal: null }, seq);
+  assert.ok(out[0]?.kind === "started" && out[0].nativeSessionId === undefined);
+  const last = out.at(-1);
+  assert.ok(last?.kind === "failed" && /Quota dépassé/.test(last.message), JSON.stringify(last));
 });

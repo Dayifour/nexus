@@ -179,7 +179,7 @@ export class Orchestra {
           const lines = [...mine.map((x) => `[${x.from} → ${x.to}] ${x.text}`), ...notes];
           return lines.length ? lines.join("\n") : "Aucun nouveau message.";
         },
-        ask: async (id, question) => {
+        ask: async (id, question, gone) => {
           this.#feed(id.missionId, {
             kind: "message",
             text: question,
@@ -191,7 +191,11 @@ export class Orchestra {
           // L'agent attend la réponse au plus 300 s (délai du client MCP) : file d'attente comprise, la question doit
           // aboutir avant, sinon le chef travaillerait pour rien.
           const asked = Date.now();
-          const answer = await this.#serialLead(id.missionId, (signal) => {
+          const answer = await this.#serialLead(id.missionId, (mission) => {
+            // L'agent n'attend plus (requête annulée, agent arrêté) : la question est abandonnée, le chef n'y travaille
+            // pas pour rien, et s'il y travaille déjà, sa CLI est arrêtée.
+            if (gone.aborted) return Promise.resolve(undefined);
+            const signal = AbortSignal.any([mission, gone]);
             const m = this.#load(id.missionId);
             const left = ASK_LEAD_BUDGET_MS - (Date.now() - asked);
             if (left < 30_000)
@@ -211,8 +215,20 @@ export class Orchestra {
               ].join("\n\n"),
               signal,
               left,
-            );
+            ).catch((e: unknown) => {
+              if (gone.aborted && !mission.aborted) return undefined;
+              throw e;
+            });
           });
+          if (answer === undefined || gone.aborted) {
+            this.#feed(id.missionId, {
+              kind: "info",
+              text: `Question de ${id.role} abandonnée : l'agent n'attend plus la réponse.`,
+              from: "Nexus",
+              taskId: id.taskId,
+            });
+            return "Question abandonnée.";
+          }
           this.#feed(id.missionId, {
             kind: "message",
             text: answer,
@@ -646,7 +662,7 @@ export class Orchestra {
 
   /**
    * Relance un orchestre arrêté ou interrompu, sur la même mission et la même copie de travail : les tâches déjà
-   * terminées sont gardées, les tâches interrompues reprennent leur session, les tâches annulées ou en échec repartent.
+   * terminées sont gardées, les tâches interrompues ou annulées reprennent leur session, les tâches en échec repartent.
    */
   async resume(missionId: string): Promise<void> {
     const m = this.#load(missionId);
@@ -664,7 +680,12 @@ export class Orchestra {
         if (t.status !== "cancelled" && t.status !== "failed") continue;
         this.#reviewUnavailable.delete(t.taskId);
         await core.missions.transition(t.taskId, "queued", OWNER, { reason: "resume" });
-        await core.missions.transition(t.taskId, "ready", OWNER, { reason: "resume" });
+        // Tâche annulée par l'arrêt : son travail n'est pas faux, il est inachevé. Elle passe en `interrupted` pour que
+        // la boucle reprenne la session native du CLI (ou, à défaut, un contexte reconstruit depuis le journal) au lieu
+        // de repartir de zéro. Une tâche en échec, elle, repart sur une session neuve.
+        await core.missions.transition(t.taskId, t.status === "cancelled" ? "interrupted" : "ready", OWNER, {
+          reason: "resume",
+        });
       }
       await core.missions.setStatus(missionId, "active", OWNER, "resume");
       this.#feed(missionId, { kind: "info", text: "Orchestre relancé.", from: "Vous" });

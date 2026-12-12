@@ -12,7 +12,9 @@ allowBuilds:
   '@prisma/engines': false
   prisma: false
   esbuild: false
-  electron-winstaller: false
+  # Copie seulement vendor/7z-<arch>.exe vers 7z.exe : sans lui, l'installeur Windows (Squirrel) échoue
+  # (« The system cannot find the file specified », release v0.2.1).
+  electron-winstaller: true
 
 minimumReleaseAgeExclude:
   - dockview-core@8.5.1

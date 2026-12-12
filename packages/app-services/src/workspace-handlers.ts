@@ -230,7 +230,7 @@ export function createWorkspaceHandlers(
       guard(async () => {
         if (!existsSync(req.rootPath) || !statSync(req.rootPath).isDirectory())
           throw exposed("invalid_request", "Ce chemin n'est pas un dossier");
-        const real = realpathSync(req.rootPath);
+        const real = realpathSync.native(req.rootPath);
         const existing = await core.store.prisma.project.findUnique({ where: { rootPath: real } });
         const summary = existing
           ? await core.projects.get(existing.id)
@@ -275,7 +275,7 @@ export function createWorkspaceHandlers(
     "files.watch": (req) =>
       guard(async () => {
         const p = await project(req.projectId);
-        svc.watcher.watch(p.id, realpathSync(p.rootPath));
+        svc.watcher.watch(p.id, realpathSync.native(p.rootPath));
         return { ok: true as const };
       }),
     "files.search": (req) => guard(async () => (await workspace(req.projectId)).search(req.query, req.limit)),
@@ -290,10 +290,10 @@ export function createWorkspaceHandlers(
           if (!isAbsolute(req.cwd)) cwd = ws.resolve(req.cwd);
           else {
             if (!existsSync(req.cwd)) throw exposed("not_found", "Dossier introuvable");
-            cwd = realpathSync(req.cwd);
+            cwd = realpathSync.native(req.cwd);
             const inside = (dir: string) => cwd === dir || cwd.startsWith(dir.endsWith(sep) ? dir : dir + sep);
             const worktrees = join(svc.userDataDir, "worktrees");
-            if (!inside(ws.root) && !(existsSync(worktrees) && inside(realpathSync(worktrees)))) {
+            if (!inside(ws.root) && !(existsSync(worktrees) && inside(realpathSync.native(worktrees)))) {
               throw exposed("policy_denied", "Dossier de terminal hors du projet");
             }
           }

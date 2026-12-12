@@ -57,5 +57,60 @@ jobs:
       - name: Application empaquetée puis E2E (sécurité + interface)
         run: |
           cd apps/desktop
-          npx electron-forge package
+          pnpm exec electron-forge package
           xvfb-run -a node --test --test-concurrency=1 e2e/security.e2e.ts e2e/ui.e2e.ts
+
+  # Windows et macOS : la suite complète dépend de Linux (fausses CLI en /bin/sh, bwrap, PID namespace). On exécute
+  # ici les tests portables (contrats, cœur, journal, Git, bus de l'équipe par tube nommé, lanceurs npm .cmd…) puis
+  # l'application empaquetée avec les tests E2E de sécurité, sur les vrais systèmes.
+  portable:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - name: Fins de ligne conservées (format et empreintes identiques à Linux)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24.18.0"
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm run typecheck
+      - name: Tests portables
+        run: pnpm run test:portable
+      # `make` (qui empaquette d'abord) : l'installeur Windows est construit à chaque PR, pas découvert à la release.
+      - name: Paquets (installeur Windows, archives)
+        working-directory: apps/desktop
+        run: pnpm run make
+      # Windows : l'application empaquetée doit démarrer seule et ouvrir sa fenêtre « Nexus AI » (échec sinon).
+      - name: Démarrage de l'application empaquetée (Windows)
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Recurse -Filter nexus-ai.exe out | Where-Object { $_.FullName -notmatch 'make' } | Select-Object -First 1
+          $env:NEXUS_USER_DATA_DIR = Join-Path $env:RUNNER_TEMP 'nexus-smoke'
+          $p = Start-Process -FilePath $exe.FullName -PassThru -RedirectStandardError smoke-err.txt
+          $window = $null
+          for ($i = 0; $i -lt 60 -and -not $window; $i++) {
+            Start-Sleep -Seconds 1
+            if ($p.HasExited) { break }
+            $window = Get-Process -Name nexus-ai -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq 'Nexus AI' }
+          }
+          Get-Content smoke-err.txt -ErrorAction SilentlyContinue | Select-Object -Last 40
+          Stop-Process -Name nexus-ai -Force -ErrorAction SilentlyContinue
+          if (-not $window) { Write-Error "La fenêtre « Nexus AI » n'est pas apparue (processus terminé : $($p.HasExited))"; exit 1 }
+          Write-Host "Fenêtre « Nexus AI » ouverte par l'application empaquetée."
+      # Playwright ne pilote pas Electron 44 sous Windows (bloqué après « Debugger attached », alors que l'application
+      # démarre seule, voir l'étape précédente) : E2E non bloquants sous Windows, bloquants sous macOS et Linux.
+      - name: E2E de sécurité sur l'application empaquetée
+        working-directory: apps/desktop
+        timeout-minutes: 12
+        continue-on-error: ${{ runner.os == 'Windows' }}
+        run: node --test --test-concurrency=1 e2e/security.e2e.ts

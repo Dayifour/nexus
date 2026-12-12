@@ -66,12 +66,12 @@ export function interactiveArgs(
         ...(o.prompt && !o.resume ? [o.prompt] : []),
       ];
     // Identifiant de session fixé au lancement (`--session-id`, Gemini 0.63 et Qwen 0.25) : la reprise vise CETTE
-    // session et non « la plus récente » (sessions parallèles). Gemini ne documente la reprise que par « latest » ou
-    // par numéro : reprise « latest » dans le dossier propre de la session.
+    // session et non « la plus récente » (sessions parallèles). Gemini 0.63 accepte l'UUID complet dans `--resume`
+    // (vérifié dans le paquet : `resolveSession` cherche d'abord l'UUID ; l'aide ne cite que « latest » et l'index).
     case "gemini-cli":
       return [
         "--skip-trust",
-        ...(o.resume ? ["--resume", "latest"] : ["--session-id", o.sessionId]),
+        ...(o.resume ? ["--resume", o.sessionId] : ["--session-id", o.sessionId]),
         ...(free ? ["--yolo"] : []),
         ...(o.prompt && !o.resume ? ["--prompt-interactive", o.prompt] : []),
       ];

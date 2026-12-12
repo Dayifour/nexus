@@ -15,7 +15,8 @@ export type BusHandlers = {
   status(id: BusIdentity): Promise<string>;
   send(id: BusIdentity, to: string, text: string): Promise<string>;
   read(id: BusIdentity): Promise<string>;
-  ask(id: BusIdentity, question: string): Promise<string>;
+  /** `signal` : interrompu quand l'agent n'attend plus la réponse (requête annulée, agent arrêté). */
+  ask(id: BusIdentity, question: string, signal: AbortSignal): Promise<string>;
 };
 
 /** Serveur MCP minimal (aucune dépendance), exécuté par la CLI de l'agent. */
@@ -30,9 +31,11 @@ const TOOLS = [
   { name: "read_messages", description: "Lit les messages reçus de l'équipe et du chef depuis la dernière lecture.", inputSchema: { type: "object", properties: {} } },
   { name: "ask_lead", description: "Pose une question au chef d'orchestre quand une information te manque ; renvoie sa réponse (peut prendre une minute).", inputSchema: { type: "object", properties: { question: { type: "string" } }, required: ["question"] } },
 ];
-function call(op, args) {
+const inflight = new Map();
+function call(op, args, reqId) {
   return new Promise((resolve) => {
     const s = net.connect(SOCKET); let buf = "";
+    inflight.set(reqId, s); s.on("close", () => { inflight.delete(reqId); resolve(undefined); });
     s.on("connect", () => s.write(JSON.stringify({ token: TOKEN, op, args }) + "\n"));
     s.on("data", (d) => { buf += d; const i = buf.indexOf("\n"); if (i >= 0) { s.end(); try { const r = JSON.parse(buf.slice(0, i)); resolve(r.ok ? String(r.result) : "Erreur : " + r.error); } catch { resolve("Erreur : réponse illisible"); } } });
     s.on("error", (e) => resolve("Erreur : bus de l'équipe indisponible (" + e.code + ")"));
@@ -43,14 +46,17 @@ const send = (m) => process.stdout.write(JSON.stringify(m) + "\n");
 readline.createInterface({ input: process.stdin }).on("line", async (line) => {
   let msg; try { msg = JSON.parse(line); } catch { return; }
   const { id, method, params } = msg;
-  if (id === undefined) return; // notifications
+  // Annulation par le client (délai dépassé, interruption) : la socket est fermée, Nexus abandonne la requête.
+  if (method === "notifications/cancelled") { const s = inflight.get(params && params.requestId); if (s) s.destroy(); return; }
+  if (id === undefined) return; // autres notifications
   if (method === "initialize") return send({ jsonrpc: "2.0", id, result: { protocolVersion: (params && params.protocolVersion) || "2024-11-05", capabilities: { tools: {} }, serverInfo: { name: "nexus-team", version: "1.0.0" } } });
   if (method === "ping") return send({ jsonrpc: "2.0", id, result: {} });
   if (method === "tools/list") return send({ jsonrpc: "2.0", id, result: { tools: TOOLS } });
   if (method === "tools/call") {
     const name = params && params.name, a = (params && params.arguments) || {};
     if (!TOOLS.some((t) => t.name === name)) return send({ jsonrpc: "2.0", id, error: { code: -32602, message: "outil inconnu" } });
-    const text = await call(name, a);
+    const text = await call(name, a, id);
+    if (text === undefined) return; // requête annulée : aucune réponse attendue
     return send({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError: text.startsWith("Erreur") } });
   }
   send({ jsonrpc: "2.0", id, error: { code: -32601, message: "méthode inconnue" } });
@@ -137,12 +143,17 @@ export class TeamBus {
       if (i < 0) return;
       const line = buf.slice(0, i);
       buf = "";
-      void this.#handle(line).then((r) => s.end(`${JSON.stringify(r)}\n`));
+      // Socket fermée avant la réponse (agent arrêté, requête annulée) : le traitement en cours est abandonné.
+      const ac = new AbortController();
+      s.once("close", () => ac.abort());
+      void this.#handle(line, ac.signal).then((r) => {
+        if (!s.destroyed) s.end(`${JSON.stringify(r)}\n`);
+      });
     });
     s.on("error", () => undefined);
   }
 
-  async #handle(line: string): Promise<{ ok: boolean; result?: string; error?: string }> {
+  async #handle(line: string, signal: AbortSignal): Promise<{ ok: boolean; result?: string; error?: string }> {
     let req: { token?: unknown; op?: unknown; args?: Record<string, unknown> };
     try {
       req = JSON.parse(line);
@@ -164,7 +175,7 @@ export class TeamBus {
           return { ok: true, result: await this.#handlers.read(id) };
         case "ask_lead":
           if (!str("question")) return { ok: false, error: "question requise" };
-          return { ok: true, result: await this.#handlers.ask(id, str("question")) };
+          return { ok: true, result: await this.#handlers.ask(id, str("question"), signal) };
         default:
           return { ok: false, error: "outil inconnu" };
       }

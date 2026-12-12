@@ -17,6 +17,7 @@ import { spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { accessSync, constants } from "node:fs";
 import { isAbsolute, join, win32 } from "node:path";
+import { resolveCmdShim } from "./cmd-shim.ts";
 import { createLineSplitter } from "./lines.ts";
 import { createRedactor, redactKnownTokenPatterns } from "./redact.ts";
 import { resolveExecutable } from "./resolve.ts";
@@ -217,7 +218,14 @@ export async function runProcess(opts: RunOptions): Promise<RunResult> {
   const targetError = executable(opts.wrapper?.file ?? file);
   if (targetError) return fail(targetError);
 
-  let command = opts.wrapper ? [opts.wrapper.file, ...opts.wrapper.args, file, ...args] : [file, ...args];
+  // Windows : un lanceur npm `.cmd` ne se lance pas sans shell ; sa vraie commande (node + script, ou .exe) est lancée.
+  let target = [file];
+  if (process.platform === "win32" && !opts.wrapper && /\.(cmd|bat)$/i.test(file)) {
+    const shim = resolveCmdShim(file, () => resolveExecutable("node", env.PATH ?? env.Path ?? "")?.path);
+    if (!shim) return fail("cmd_shim_unsupported");
+    target = [shim.file, ...shim.prefixArgs];
+  }
+  let command = opts.wrapper ? [opts.wrapper.file, ...opts.wrapper.args, file, ...args] : [...target, ...args];
   if (killBoundary === "pid-namespace") {
     const unshare = findTool("unshare");
     if (!unshare) return fail("kill_boundary_unavailable");

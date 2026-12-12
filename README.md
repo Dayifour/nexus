@@ -24,8 +24,8 @@ code, get reviewed, and you merge the result.
 </div>
 
 > [!NOTE]
-> **Status: preview 0.2.1 — Linux is the verified platform.** Windows and macOS builds are produced but experimental:
-> no sandbox, and process/terminal behaviour has not been verified on real machines. Details:
+> **Status: preview 0.3.0 — Linux is the verified platform.** Windows and macOS builds are produced and tested in CI,
+> but are still experimental: no sandbox, and not yet used on real machines. Details:
 > [`.coordination/STATUS.md`](.coordination/STATUS.md) · [release notes](docs/RELEASE_NOTES.md).
 
 ## The key principle

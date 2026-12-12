@@ -20,7 +20,7 @@ export class SecretNotFoundError extends Error {}
 export type SecretMetadata = {
   ref: string;
   label: string;
-  /** Usages autorisés, ex. `connector:openai-api`, `broker:github`, `broker:vercel`. */
+  /** Usages autorisés, ex. `connector:openai-api`, `broker:github`. */
   purposes: string[];
   createdAt: string;
   updatedAt: string;

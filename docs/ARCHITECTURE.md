@@ -29,8 +29,7 @@ packages/usage          Usage ledger with provenance (reported / estimated / una
 ```
 
 Packages export TypeScript sources directly (Node type stripping; erasable syntax only, `.ts` relative imports).
-`pnpm run generate` builds the Prisma client and embeds migrations. Legacy packages being removed (e.g. old Vercel broker,
-diagrams) must not gain new dependents.
+`pnpm run generate` builds the Prisma client and embeds migrations.
 
 ## 2. Process model
 

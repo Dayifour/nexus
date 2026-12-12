@@ -40,3 +40,4 @@ export {
   parseHermesSessionId,
   type HermesScope,
 } from "./cli/hermes.ts";
+export { createOpenCodeNormalizer } from "./cli/opencode.ts";

@@ -61,7 +61,8 @@ export class ProjectService {
       throw new DomainError("invalid_request", "Le chemin du projet doit être un dossier existant");
     }
     // Chemin canonique : deux chemins menant au même dossier (symlink) désignent le même projet.
-    const rootPath = realpathSync(input.rootPath);
+    // `.native` : chemin long canonique sous Windows (un même dossier en forme courte 8.3 n'est pas un doublon).
+    const rootPath = realpathSync.native(input.rootPath);
     const existing = await this.#store.prisma.project.findUnique({ where: { rootPath } });
     if (existing) throw new DomainError("conflict", "Un projet existe déjà pour ce dossier");
     const projectId = randomUUID();

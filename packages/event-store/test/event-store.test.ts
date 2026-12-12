@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, after as afterAll } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
@@ -11,9 +11,26 @@ import { ConcurrencyError, EventStore, MigrationChecksumError, migrate } from ".
 import { MIGRATIONS } from "../src/generated/migrations.ts";
 import { projectsProjector } from "./fixtures/projects-projector.ts";
 
-function dbPath(t: { after: (fn: () => void) => void }): string {
+// Dossiers temporaires supprimés après TOUS les tests du fichier : les crochets `t.after` s'exécutent dans l'ordre
+// d'enregistrement, donc avant la fermeture de la base ; sous Windows, un fichier encore ouvert ne se supprime pas.
+const TEMP_DIRS: string[] = [];
+const removeLater = (dir: string): void => void TEMP_DIRS.push(dir);
+afterAll(() => {
+  for (const d of TEMP_DIRS) removeDir(d);
+});
+/** Windows : libsql peut garder un descripteur au-delà de `close()` ; un reste de dossier temporaire y est toléré. */
+function removeDir(d: string): void {
+  try {
+    rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (process.platform !== "win32" || (code !== "EPERM" && code !== "EBUSY")) throw e;
+  }
+}
+
+function dbPath(_t: { after: (fn: () => void) => void }): string {
   const dir = mkdtempSync(join(tmpdir(), "nexus-es-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  removeLater(dir);
   return join(dir, "nexus.db");
 }
 

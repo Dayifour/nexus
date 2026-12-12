@@ -19,7 +19,11 @@ test("Gemini : dossier approuvé, identifiant fixé, approbation automatique seu
     "--session-id",
     id,
   ]);
-  assert.ok(interactiveArgs("gemini-cli", "sandbox-auto", { sessionId: id, resume: true }).includes("--yolo"));
+  const resume = interactiveArgs("gemini-cli", "sandbox-auto", { sessionId: id, resume: true });
+  assert.ok(resume.includes("--yolo"));
+  // Reprise de CETTE session (UUID accepté par `--resume` dans Gemini 0.63), jamais « latest ».
+  assert.deepEqual(resume.slice(0, 3), ["--skip-trust", "--resume", id]);
+  assert.ok(!resume.includes("latest"));
 });
 
 test("OpenCode : --auto uniquement dans les modes autonomes", () => {

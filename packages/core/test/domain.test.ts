@@ -1,4 +1,4 @@
-import { test, type TestContext } from "node:test";
+import { test, after as afterAll, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,11 +6,28 @@ import { join } from "node:path";
 import { DomainError, NexusCore, OWNER, SYSTEM, evaluatePolicy, type ExecutionEnvironment } from "../src/index.ts";
 import { FakeConnector } from "./fixtures/fake-connector.ts";
 
+// Dossiers temporaires supprimés après TOUS les tests du fichier : les crochets `t.after` s'exécutent dans l'ordre
+// d'enregistrement, donc avant la fermeture de la base ; sous Windows, un fichier encore ouvert ne se supprime pas.
+const TEMP_DIRS: string[] = [];
+const removeLater = (dir: string): void => void TEMP_DIRS.push(dir);
+afterAll(() => {
+  for (const d of TEMP_DIRS) removeDir(d);
+});
+/** Windows : libsql peut garder un descripteur au-delà de `close()` ; un reste de dossier temporaire y est toléré. */
+function removeDir(d: string): void {
+  try {
+    rmSync(d, { recursive: true, force: true, maxRetries: 5 });
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (process.platform !== "win32" || (code !== "EPERM" && code !== "EBUSY")) throw e;
+  }
+}
+
 type Env = { dir: string; db: string; repo: string };
 
-function env(t: TestContext): Env {
+function env(_t: TestContext): Env {
   const dir = mkdtempSync(join(tmpdir(), "nexus-domain-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  removeLater(dir);
   const repo = join(dir, "repo");
   mkdirSync(repo);
   return { dir, db: join(dir, "nexus.db"), repo };
@@ -198,7 +215,7 @@ test("approbations AC-08 : utilisateur seul, empreinte du plan, expiration, usag
     "plan modifié",
   );
   await assert.rejects(
-    core.approvals.consume(req.approvalId, "vercel_deploy_production", plan, SYSTEM),
+    core.approvals.consume(req.approvalId, "github_pr_create", plan, SYSTEM),
     isCode("policy_denied"),
   );
   await core.approvals.consume(req.approvalId, "git_push", plan, SYSTEM);
@@ -220,8 +237,8 @@ test("politique : matrice des permissions, mode autonome, sandbox", () => {
   const ctx = { sandboxAvailable: true, authMode: "api-key" as const };
   assert.equal(evaluatePolicy("git_force_push", { ...ctx, mode: "sandbox-auto" }).effect, "deny");
   assert.equal(evaluatePolicy("git_push", { ...ctx, mode: "sandbox-auto" }).effect, "require_approval");
-  const prod = evaluatePolicy("vercel_deploy_production", { ...ctx, mode: "manual" });
-  assert.ok(prod.effect === "require_approval" && prod.approvalKind === "confirm_distinct");
+  for (const mode of ["autonomous", "manual", "sandbox-auto"] as const)
+    assert.equal(evaluatePolicy("vercel_deploy_production", { ...ctx, mode }).effect, "deny", "déploiement retiré");
   assert.equal(evaluatePolicy("file_write", { ...ctx, mode: "sandbox-auto" }).effect, "allow");
   assert.equal(evaluatePolicy("file_write", { ...ctx, mode: "read-only" }).effect, "deny");
   assert.equal(
@@ -408,7 +425,7 @@ test("FR-025 : export du projet (secrets expurgés), import dans une base vierge
   assert.ok(!JSON.stringify(archive).includes(secret), "aucun secret dans l'archive");
 
   const other = mkdtempSync(join(tmpdir(), "nexus-import-"));
-  t.after(() => rmSync(other, { recursive: true, force: true }));
+  removeLater(other);
   const target = await NexusCore.open({ dbFile: join(other, "nexus.db") });
   t.after(() => target.close());
   const tampered = structuredClone(archive);
